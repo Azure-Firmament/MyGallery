@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">MyGallery</string>
+    <string name="storage_rationale">Gallery needs access to your files to show your photos. Nothing leaves your device.</string>
+    <string name="grant_access">Allow file access</string>
+</resources>

@@ -1,0 +1,651 @@
+package com.mygallery.offline.data
+
+import android.Manifest
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.Locale
+import java.util.UUID
+
+/** A photo discovered on device storage. Dates are epoch milliseconds. */
+data class PhotoItem(
+    /** Stable path-derived identifier for library photos; Bin IDs use the `trash:` prefix. */
+    val id: String,
+    val path: String,
+    /** Filename without its extension. */
+    val displayName: String,
+    /** The containing folder's name (not a globally unique album identifier). */
+    val album: String,
+    val albumPath: String,
+    val dateTakenMillis: Long,
+    val sizeBytes: Long,
+    val width: Int,
+    val height: Int,
+    val modifiedAtMillis: Long,
+    val isTrashed: Boolean = false,
+    /** Present for Bin entries. */
+    val originalPath: String? = null,
+    val trashedAtMillis: Long? = null,
+    val extension: String = File(path).extension,
+)
+
+/** A folder-backed album; [path] is the unique identity, even for duplicate folder names. */
+data class AlbumInfo(
+    val name: String,
+    val path: String,
+    val photoCount: Int,
+    val newestPhotoDateMillis: Long?,
+    val coverPhoto: PhotoItem?,
+)
+
+data class SkippedFolder(val path: String, val reason: String)
+
+enum class StorageAccess { ALL_FILES, MEDIA_STORE, NONE }
+
+/**
+ * Offline storage repository. Every public operation that touches storage is dispatched to IO.
+ * Full recursive scanning and arbitrary file mutation require MANAGE_EXTERNAL_STORAGE to have
+ * been declared by the app and granted in system settings. Without it, reads use MediaStore plus
+ * the appropriate image-read permission; arbitrary move/copy/rename/trash operations fail closed.
+ *
+ * Bin metadata is persisted as a small JSON index in app-private files; Bin image bytes are kept
+ * under filesDir/gallery-bin. Call [purgeExpiredBin] from a daily WorkManager job and at startup.
+ * This class deliberately does not request permissions, schedule work, or register observers;
+ * those are UI/application lifecycle responsibilities.
+ */
+class GalleryRepository(private val context: Context) {
+    private val appContext = context.applicationContext
+    private val resolver: ContentResolver = appContext.contentResolver
+    private val mutex = Mutex()
+    private val binDirectory = File(appContext.filesDir, "gallery-bin")
+    private val binIndex = File(binDirectory, "index.json")
+
+    /** Returns the strongest currently granted image/storage access mode. */
+    fun storageAccess(): StorageAccess = when {
+        hasAllFilesAccess() -> StorageAccess.ALL_FILES
+        hasImageReadPermission() -> StorageAccess.MEDIA_STORE
+        else -> StorageAccess.NONE
+    }
+
+    /** True on Android 11+ only when the special all-files setting is granted. */
+    fun hasAllFilesAccess(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        Environment.isExternalStorageManager()
+
+    /** Scan non-trashed images recursively when possible, otherwise query MediaStore images. */
+    suspend fun scanPhotos(): List<PhotoItem> = withContext(Dispatchers.IO) {
+        when (storageAccess()) {
+            StorageAccess.ALL_FILES -> scanFilesystem()
+            StorageAccess.MEDIA_STORE -> scanMediaStore()
+            StorageAccess.NONE -> throw SecurityException(
+                "Grant All files access or image-reading permission before scanning photos."
+            )
+        }.sortedByDescending { it.dateTakenMillis }
+    }
+
+    /** Return one row per distinct folder containing images, sorted alphabetically. */
+    suspend fun scanAlbums(): List<AlbumInfo> = withContext(Dispatchers.IO) {
+        scanPhotos().groupBy { canonicalPath(it.albumPath) }
+            .map { (path, photos) ->
+                val ordered = photos.sortedByDescending { it.dateTakenMillis }
+                AlbumInfo(
+                    name = File(path).name.ifEmpty { path },
+                    path = path,
+                    photoCount = photos.size,
+                    newestPhotoDateMillis = ordered.firstOrNull()?.dateTakenMillis,
+                    coverPhoto = ordered.firstOrNull(),
+                )
+            }
+            .sortedBy { it.name.lowercase(Locale.ROOT) + "\u0000" + it.path.lowercase(Locale.ROOT) }
+    }
+
+    /** Query the app-private Bin, newest trashed item first. */
+    suspend fun scanBin(): List<PhotoItem> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            readBinRecords().mapNotNull { record ->
+                val binFile = File(record.binPath)
+                if (!binFile.isFile) return@mapNotNull null
+                PhotoItem(
+                    id = "trash:${record.id}",
+                    path = binFile.absolutePath,
+                    displayName = record.displayName,
+                    album = record.album,
+                    albumPath = File(record.originalPath).parent ?: "",
+                    dateTakenMillis = record.dateTakenMillis,
+                    sizeBytes = binFile.length(),
+                    width = record.width,
+                    height = record.height,
+                    modifiedAtMillis = binFile.lastModified(),
+                    isTrashed = true,
+                    originalPath = record.originalPath,
+                    trashedAtMillis = record.trashedAtMillis,
+                    extension = record.extension,
+                )
+            }.sortedByDescending { it.trashedAtMillis ?: 0L }
+        }
+    }
+
+    /** Images in accessible shared storage that were omitted by the scanning rules. */
+    suspend fun scanSkippedFolders(): List<SkippedFolder> = withContext(Dispatchers.IO) {
+        if (storageAccess() != StorageAccess.ALL_FILES) return@withContext emptyList()
+        val skipped = linkedMapOf<String, String>()
+        val visited = HashSet<String>()
+        fun walk(directory: File) {
+            val canonical = runCatching { directory.canonicalPath }.getOrNull() ?: return
+            if (!visited.add(canonical) || !directory.isDirectory) return
+            if (directory.name.startsWith('.')) {
+                skipped[canonical] = "Hidden"
+                return
+            }
+            if (File(directory, ".nomedia").isFile) {
+                skipped[canonical] = ".nomedia"
+                return
+            }
+            if (directory.name.equals("Movies", ignoreCase = true)) {
+                skipped.putIfAbsent(canonical, "Videos ignored")
+            }
+            directory.listFiles()?.filter { it.isDirectory }?.forEach(::walk)
+        }
+        storageRoots().forEach(::walk)
+        skipped.map { SkippedFolder(it.key, it.value) }.sortedBy { it.path }
+    }
+
+    /** Move photos into the private Bin and retain original path, album and trash timestamp. */
+    suspend fun trashPhotos(photos: List<PhotoItem>): List<PhotoItem> = withContext(Dispatchers.IO) {
+        requireFullFileAccess("Moving photos to the Bin")
+        mutex.withLock {
+            binDirectory.mkdirsOrThrow()
+            val records = readBinRecords().toMutableList()
+            val added = mutableListOf<BinRecord>()
+            try {
+                photos.filterNot { it.isTrashed }.forEach { photo ->
+                    val source = File(photo.path)
+                    if (!source.isFile) throw IOException("Photo no longer exists: ${photo.path}")
+                    val record = BinRecord(
+                        id = UUID.randomUUID().toString(),
+                        binPath = File(binDirectory, "${UUID.randomUUID()}${source.extensionWithDot()}").absolutePath,
+                        originalPath = source.canonicalPath,
+                        album = photo.album,
+                        displayName = photo.displayName,
+                        extension = source.extension,
+                        dateTakenMillis = photo.dateTakenMillis,
+                        width = photo.width,
+                        height = photo.height,
+                        trashedAtMillis = System.currentTimeMillis(),
+                    )
+                    moveFile(source, File(record.binPath))
+                    removeFromMediaStore(source.absolutePath)
+                    added += record
+                }
+                records += added
+                writeBinRecords(records)
+                added.mapNotNull { record -> record.toPhotoItem() }
+            } catch (failure: Throwable) {
+                // Best-effort rollback if a later file or index write fails.
+                added.asReversed().forEach { record ->
+                    runCatching {
+                        val original = File(record.originalPath)
+                        original.parentFile?.mkdirs()
+                        if (!original.exists()) moveFile(File(record.binPath), original)
+                        scanMedia(original)
+                    }
+                }
+                throw failure
+            }
+        }
+    }
+
+    /** Restore Bin items to their original paths, creating the original folders if needed. */
+    suspend fun restorePhotos(trashIds: List<String>): List<PhotoItem> = withContext(Dispatchers.IO) {
+        requireFullFileAccess("Restoring photos")
+        mutex.withLock {
+            val wanted = trashIds.map { it.removePrefix("trash:") }.toSet()
+            val records = readBinRecords().toMutableList()
+            val selected = records.filter { it.id in wanted }
+            val restored = mutableListOf<BinRecord>()
+            selected.forEach { record ->
+                val source = File(record.binPath)
+                val destination = File(record.originalPath)
+                if (!source.isFile) throw IOException("Trashed photo is missing: ${record.binPath}")
+                if (destination.exists()) throw IOException("Cannot restore; a file already exists at ${record.originalPath}")
+                destination.parentFile?.mkdirsOrThrow()
+                moveFile(source, destination)
+                records.remove(record)
+                restored += record
+                scanMedia(destination)
+            }
+            writeBinRecords(records)
+            restored.mapNotNull { record ->
+                val file = File(record.originalPath)
+                record.toPhotoItem()?.copy(
+                    id = photoId(file), path = file.absolutePath, albumPath = file.parent ?: "",
+                    isTrashed = false, originalPath = null, trashedAtMillis = null,
+                    modifiedAtMillis = file.lastModified(), sizeBytes = file.length(),
+                )
+            }
+        }
+    }
+
+    /** Permanently delete the selected Bin records and their private files. */
+    suspend fun deleteForever(trashIds: List<String>): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val wanted = trashIds.map { it.removePrefix("trash:") }.toSet()
+            val records = readBinRecords().toMutableList()
+            val selected = records.filter { it.id in wanted }
+            selected.forEach { record ->
+                val file = File(record.binPath)
+                if (file.exists() && !file.delete()) throw IOException("Could not delete ${file.path}")
+                removeFromMediaStore(file.absolutePath)
+                removeFromMediaStore(record.originalPath)
+                records.remove(record)
+            }
+            writeBinRecords(records)
+            selected.size
+        }
+    }
+
+    /** Permanently purge Bin items older than [retentionMillis] (30 days by default). */
+    suspend fun purgeExpiredBin(
+        nowMillis: Long = System.currentTimeMillis(),
+        retentionMillis: Long = BIN_RETENTION_MILLIS,
+    ): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val records = readBinRecords().toMutableList()
+            val expired = records.filter { nowMillis - it.trashedAtMillis >= retentionMillis }
+            expired.forEach { record ->
+                val file = File(record.binPath)
+                if (file.exists() && !file.delete()) throw IOException("Could not purge ${file.path}")
+                removeFromMediaStore(file.absolutePath)
+                records.remove(record)
+            }
+            writeBinRecords(records)
+            expired.size
+        }
+    }
+
+    /** Rename one photo without changing its extension; refuses empty, invalid or colliding names. */
+    suspend fun renamePhoto(photo: PhotoItem, newBaseName: String): PhotoItem = withContext(Dispatchers.IO) {
+        requireFullFileAccess("Renaming photos")
+        val baseName = validateBaseName(newBaseName)
+        val source = File(photo.path)
+        if (photo.isTrashed) throw IllegalArgumentException("Restore a photo before renaming it.")
+        if (!source.isFile) throw IOException("Photo no longer exists: ${photo.path}")
+        val destination = File(source.parentFile, baseName + source.extensionWithDot())
+        ensureNameAvailable(destination, source)
+        if (!source.renameTo(destination)) throw IOException("Could not rename ${source.path}")
+        updateMedia(source.absolutePath, destination)
+        photo.copy(
+            id = photoId(destination), path = destination.absolutePath, displayName = destination.nameWithoutExtension,
+            albumPath = destination.parent ?: "", sizeBytes = destination.length(),
+            modifiedAtMillis = destination.lastModified(), extension = destination.extension,
+        )
+    }
+
+    /** Move or copy photos into a folder, creating that destination folder when absent. */
+    suspend fun moveOrCopyPhotos(
+        photos: List<PhotoItem>,
+        destinationAlbumPath: String,
+        copy: Boolean,
+    ): List<PhotoItem> = withContext(Dispatchers.IO) {
+        requireFullFileAccess(if (copy) "Copying photos" else "Moving photos")
+        val destination = safeAlbumDestination(destinationAlbumPath)
+        destination.mkdirsOrThrow()
+        if (!destination.isDirectory) throw IOException("Destination is not a folder: ${destination.path}")
+        val results = mutableListOf<PhotoItem>()
+        photos.forEach { photo ->
+            if (photo.isTrashed) throw IllegalArgumentException("Restore Bin items before moving or copying them.")
+            val source = File(photo.path)
+            if (!source.isFile) throw IOException("Photo no longer exists: ${photo.path}")
+            if (source.canonicalFile == destination.canonicalFile) {
+                throw IllegalArgumentException("A photo cannot be moved into its own album.")
+            }
+            val target = File(destination, source.name)
+            ensureNameAvailable(target, null)
+            if (copy) {
+                source.copyTo(target, overwrite = false)
+                scanMedia(target)
+            } else {
+                if (!source.renameTo(target)) {
+                    source.copyTo(target, overwrite = false)
+                    if (!source.delete()) {
+                        target.delete()
+                        throw IOException("Could not remove original photo: ${source.path}")
+                    }
+                }
+                updateMedia(source.absolutePath, target)
+            }
+            results += photo.copy(
+                id = photoId(target), path = target.absolutePath, displayName = target.nameWithoutExtension,
+                album = destination.name, albumPath = destination.absolutePath,
+                sizeBytes = target.length(), modifiedAtMillis = target.lastModified(),
+                extension = target.extension,
+            )
+        }
+        results
+    }
+
+    /** Rename an album folder (not its contents), checking sibling names case-insensitively. */
+    suspend fun renameAlbum(albumPath: String, newName: String): String = withContext(Dispatchers.IO) {
+        requireFullFileAccess("Renaming albums")
+        val name = validateBaseName(newName)
+        val source = File(albumPath)
+        if (!source.isDirectory) throw IOException("Album folder no longer exists: $albumPath")
+        val destination = File(source.parentFile ?: throw IOException("Cannot rename a storage root"), name)
+        ensureNameAvailable(destination, source)
+        if (!source.renameTo(destination)) throw IOException("Could not rename album: $albumPath")
+        updateMediaTree(destination)
+        destination.absolutePath
+    }
+
+    /** Create a new album folder below accessible shared storage and return its canonical path. */
+    suspend fun createAlbum(parentPath: String, name: String): String = withContext(Dispatchers.IO) {
+        requireFullFileAccess("Creating albums")
+        val validName = validateBaseName(name)
+        val parent = safeAlbumDestination(parentPath)
+        parent.mkdirsOrThrow()
+        val folder = File(parent, validName)
+        ensureNameAvailable(folder, null)
+        folder.mkdirsOrThrow()
+        folder.absolutePath
+    }
+
+    private fun scanFilesystem(): List<PhotoItem> {
+        val dateTakenByPath = queryMediaStoreDates()
+        val found = mutableListOf<PhotoItem>()
+        val visited = HashSet<String>()
+        fun walk(directory: File) {
+            val canonical = runCatching { directory.canonicalFile }.getOrNull() ?: return
+            val path = canonical.path
+            if (!visited.add(path) || !canonical.isDirectory) return
+            if (canonical.name.startsWith('.') || File(canonical, ".nomedia").isFile) return
+            canonical.listFiles()?.forEach { child ->
+                if (child.isDirectory) {
+                    walk(child)
+                } else if (child.isFile && child.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS) {
+                    val absolute = runCatching { child.canonicalPath }.getOrNull() ?: child.absolutePath
+                    val (width, height) = imageDimensions(child)
+                    val modified = child.lastModified()
+                    found += PhotoItem(
+                        id = photoId(child), path = absolute,
+                        displayName = child.nameWithoutExtension,
+                        album = child.parentFile?.name.orEmpty(), albumPath = child.parentFile?.canonicalPath.orEmpty(),
+                        dateTakenMillis = dateTakenByPath[absolute] ?: modified,
+                        sizeBytes = child.length(), width = width, height = height,
+                        modifiedAtMillis = modified, extension = child.extension,
+                    )
+                }
+            }
+        }
+        storageRoots().forEach(::walk)
+        return found.distinctBy { it.id }
+    }
+
+    private fun scanMediaStore(): List<PhotoItem> {
+        if (!hasImageReadPermission()) throw SecurityException("Image-reading permission was not granted.")
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DATA,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT,
+        )
+        val result = mutableListOf<PhotoItem>()
+        resolver.query(collection, projection, null, null, null)?.use { cursor ->
+            val dataIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+            val nameIndex = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val modifiedIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+            val takenIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+            val sizeIndex = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+            val widthIndex = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+            val heightIndex = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+            while (cursor.moveToNext()) {
+                val path = cursor.stringOrNull(dataIndex) ?: continue
+                val file = File(path)
+                if (!file.extension.lowercase(Locale.ROOT).let { it in PHOTO_EXTENSIONS }) continue
+                if (isInSkippedDirectory(file)) continue
+                val modified = cursor.longOrZero(modifiedIndex) * 1000L
+                val taken = cursor.longOrZero(takenIndex).takeIf { it > 0L } ?: modified
+                val displayName = cursor.stringOrNull(nameIndex)?.substringBeforeLast('.', file.nameWithoutExtension)
+                    ?: file.nameWithoutExtension
+                val bounds = if (cursor.intOrZero(widthIndex) == 0 || cursor.intOrZero(heightIndex) == 0) imageDimensions(file) else null
+                result += PhotoItem(
+                    id = photoId(file), path = file.absolutePath, displayName = displayName,
+                    album = file.parentFile?.name.orEmpty(), albumPath = file.parentFile?.absolutePath.orEmpty(),
+                    dateTakenMillis = taken,
+                    sizeBytes = cursor.longOrZero(sizeIndex).takeIf { it > 0 } ?: file.length(),
+                    width = bounds?.first ?: cursor.intOrZero(widthIndex),
+                    height = bounds?.second ?: cursor.intOrZero(heightIndex),
+                    modifiedAtMillis = modified, extension = file.extension,
+                )
+            }
+        }
+        return result.distinctBy { it.id }
+    }
+
+    /** DATE_TAKEN is populated by Android's image index from available capture metadata/EXIF. */
+    private fun queryMediaStoreDates(): Map<String, Long> {
+        val dates = HashMap<String, Long>()
+        if (!hasImageReadPermission() && !hasAllFilesAccess()) return dates
+        val projection = arrayOf(MediaStore.Images.Media.DATA, MediaStore.Images.Media.DATE_TAKEN)
+        runCatching {
+            resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, null, null, null)?.use { cursor ->
+                val pathIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+                val dateIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+                while (cursor.moveToNext()) {
+                    val path = cursor.stringOrNull(pathIndex) ?: continue
+                    val date = cursor.longOrZero(dateIndex)
+                    if (date > 0) dates[canonicalPath(path)] = date
+                }
+            }
+        }
+        return dates
+    }
+
+    private fun storageRoots(): List<File> {
+        val roots = linkedMapOf<String, File>()
+        fun addRoot(file: File?) {
+            if (file == null) return
+            val root = runCatching {
+                val path = file.canonicalPath
+                val marker = "/Android/data/"
+                val index = path.indexOf(marker)
+                File(if (index >= 0) path.substring(0, index) else path)
+            }.getOrNull() ?: return
+            roots[root.path] = root
+        }
+        addRoot(Environment.getExternalStorageDirectory())
+        appContext.getExternalFilesDirs(null).forEach(::addRoot)
+        return roots.values.toList()
+    }
+
+    private fun isInSkippedDirectory(file: File): Boolean {
+        var directory = file.parentFile ?: return false
+        while (directory != null) {
+            if (directory.name.startsWith('.') || File(directory, ".nomedia").isFile) return true
+            directory = directory.parentFile
+        }
+        return false
+    }
+
+    private fun imageDimensions(file: File): Pair<Int, Int> {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { file.inputStream().use { BitmapFactory.decodeStream(it, null, options) } }
+        return options.outWidth.coerceAtLeast(0) to options.outHeight.coerceAtLeast(0)
+    }
+
+    private fun hasImageReadPermission(): Boolean = when {
+        Build.VERSION.SDK_INT >= 33 -> appContext.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+        else -> appContext.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requireFullFileAccess(operation: String) {
+        if (!hasAllFilesAccess()) {
+            throw SecurityException("$operation needs MANAGE_EXTERNAL_STORAGE (All files access).")
+        }
+    }
+
+    private fun safeAlbumDestination(path: String): File {
+        val requested = File(path).canonicalFile
+        val roots = storageRoots().mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+        if (roots.none { requested.path == it.path || requested.path.startsWith(it.path + File.separator) }) {
+            throw IllegalArgumentException("Destination must be inside shared device storage.")
+        }
+        return requested
+    }
+
+    private fun validateBaseName(value: String): String {
+        val name = value.trim()
+        if (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') ||
+            name.any { it == '\u0000' }) {
+            throw IllegalArgumentException("Enter a valid name")
+        }
+        return name
+    }
+
+    private fun ensureNameAvailable(destination: File, source: File?) {
+        val parent = destination.parentFile ?: return
+        val collision = parent.listFiles()?.firstOrNull { child ->
+            child.name.equals(destination.name, ignoreCase = true) &&
+                (source == null || runCatching { child.canonicalFile != source.canonicalFile }.getOrDefault(true))
+        }
+        if (collision != null) throw IOException("That name is already used")
+    }
+
+    private fun updateMedia(oldPath: String, newFile: File) {
+        removeFromMediaStore(oldPath)
+        scanMedia(newFile)
+    }
+
+    private fun updateMediaTree(directory: File) {
+        directory.walkTopDown().filter { it.isFile && it.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS }
+            .forEach(::scanMedia)
+    }
+
+    private fun scanMedia(file: File) {
+        MediaScannerConnection.scanFile(appContext, arrayOf(file.absolutePath), null, null)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun removeFromMediaStore(path: String) {
+        runCatching {
+            resolver.delete(
+                MediaStore.Files.getContentUri("external"),
+                "${MediaStore.MediaColumns.DATA}=?",
+                arrayOf(path),
+            )
+        }
+    }
+
+    private fun moveFile(source: File, target: File) {
+        target.parentFile?.mkdirsOrThrow()
+        if (target.exists()) throw IOException("That name is already used")
+        if (!source.renameTo(target)) {
+            source.copyTo(target, overwrite = false)
+            if (!source.delete()) {
+                target.delete()
+                throw IOException("Could not remove original file: ${source.path}")
+            }
+        }
+    }
+
+    private fun File.mkdirsOrThrow() {
+        if (!exists() && !mkdirs() && !isDirectory) throw IOException("Could not create folder: $path")
+        if (!isDirectory) throw IOException("Not a folder: $path")
+    }
+
+    private fun File.extensionWithDot(): String = extension.takeIf { it.isNotEmpty() }?.let { ".$it" }.orEmpty()
+    private fun photoId(file: File): String = "photo:${canonicalPath(file.absolutePath).hashCode().toUInt().toString(16)}:${file.name}"
+    private fun canonicalPath(path: String): String = runCatching { File(path).canonicalPath }.getOrDefault(path)
+
+    private fun Cursor.stringOrNull(index: Int): String? =
+        if (index < 0 || isNull(index)) null else getString(index)
+    private fun Cursor.longOrZero(index: Int): Long = if (index < 0 || isNull(index)) 0L else getLong(index)
+    private fun Cursor.intOrZero(index: Int): Int = if (index < 0 || isNull(index)) 0 else getInt(index)
+
+    private data class BinRecord(
+        val id: String,
+        val binPath: String,
+        val originalPath: String,
+        val album: String,
+        val displayName: String,
+        val extension: String,
+        val dateTakenMillis: Long,
+        val width: Int,
+        val height: Int,
+        val trashedAtMillis: Long,
+    ) {
+        fun toPhotoItem(): PhotoItem? {
+            val file = File(binPath)
+            if (!file.isFile) return null
+            return PhotoItem(
+                id = "trash:$id", path = file.absolutePath, displayName = displayName, album = album,
+                albumPath = File(originalPath).parent ?: "", dateTakenMillis = dateTakenMillis,
+                sizeBytes = file.length(), width = width, height = height, modifiedAtMillis = file.lastModified(),
+                isTrashed = true, originalPath = originalPath, trashedAtMillis = trashedAtMillis,
+                extension = extension,
+            )
+        }
+
+        fun toJson(): JSONObject = JSONObject()
+            .put("id", id).put("binPath", binPath).put("originalPath", originalPath)
+            .put("album", album).put("displayName", displayName).put("extension", extension)
+            .put("dateTakenMillis", dateTakenMillis).put("width", width).put("height", height)
+            .put("trashedAtMillis", trashedAtMillis)
+
+        companion object {
+            fun fromJson(json: JSONObject): BinRecord = BinRecord(
+                id = json.getString("id"), binPath = json.getString("binPath"),
+                originalPath = json.getString("originalPath"), album = json.optString("album"),
+                displayName = json.optString("displayName"), extension = json.optString("extension"),
+                dateTakenMillis = json.optLong("dateTakenMillis"), width = json.optInt("width"),
+                height = json.optInt("height"), trashedAtMillis = json.optLong("trashedAtMillis"),
+            )
+        }
+    }
+
+    private fun readBinRecords(): List<BinRecord> {
+        if (!binIndex.isFile) return emptyList()
+        return runCatching {
+            val array = JSONArray(binIndex.readText())
+            (0 until array.length()).mapNotNull { index ->
+                runCatching { BinRecord.fromJson(array.getJSONObject(index)) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeBinRecords(records: List<BinRecord>) {
+        binDirectory.mkdirsOrThrow()
+        val temporary = File(binDirectory, "index.json.tmp")
+        temporary.writeText(JSONArray().apply { records.forEach { put(it.toJson()) } }.toString())
+        if (binIndex.exists() && !binIndex.delete()) throw IOException("Could not update Bin index")
+        if (!temporary.renameTo(binIndex)) throw IOException("Could not save Bin index")
+    }
+
+    private fun BinRecord.toPhotoItem(): PhotoItem? = toPhotoItem()
+
+    companion object {
+        const val BIN_RETENTION_MILLIS: Long = 30L * 24L * 60L * 60L * 1000L
+        val PHOTO_EXTENSIONS: Set<String> = setOf(
+            "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "avif",
+        )
+    }
+}

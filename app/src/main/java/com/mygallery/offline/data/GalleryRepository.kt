@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
 
@@ -146,7 +148,7 @@ class GalleryRepository(private val context: Context) {
         val skipped = linkedMapOf<String, String>()
         val visited = HashSet<String>()
         fun walk(directory: File) {
-            val canonical = runCatching { directory.canonicalPath }.getOrNull() ?: return
+            val canonical = runCatchingPreservingCancellation { directory.canonicalPath }.getOrNull() ?: return
             if (!visited.add(canonical) || !directory.isDirectory) return
             if (directory.name.startsWith('.')) {
                 skipped[canonical] = "Hidden"
@@ -157,7 +159,8 @@ class GalleryRepository(private val context: Context) {
                 return
             }
             if (directory.name.equals("Movies", ignoreCase = true)) {
-                skipped.putIfAbsent(canonical, "Videos ignored")
+                skipped[canonical] = "Videos ignored"
+                return
             }
             directory.listFiles()?.filter { it.isDirectory }?.forEach(::walk)
         }
@@ -198,12 +201,12 @@ class GalleryRepository(private val context: Context) {
             } catch (failure: Throwable) {
                 // Best-effort rollback if a later file or index write fails.
                 added.asReversed().forEach { record ->
-                    runCatching {
+                    runCatchingPreservingCancellation {
                         val original = File(record.originalPath)
-                        original.parentFile?.mkdirs()
+                        original.parentFile?.mkdirsOrThrow()
                         if (!original.exists()) moveFile(File(record.binPath), original)
                         scanMedia(original)
-                    }
+                    }.exceptionOrNull()?.let { if (it !== failure) failure.addSuppressed(it) }
                 }
                 throw failure
             }
@@ -218,18 +221,31 @@ class GalleryRepository(private val context: Context) {
             val records = readBinRecords().toMutableList()
             val selected = records.filter { it.id in wanted }
             val restored = mutableListOf<BinRecord>()
-            selected.forEach { record ->
-                val source = File(record.binPath)
-                val destination = File(record.originalPath)
-                if (!source.isFile) throw IOException("Trashed photo is missing: ${record.binPath}")
-                if (destination.exists()) throw IOException("Cannot restore; a file already exists at ${record.originalPath}")
-                destination.parentFile?.mkdirsOrThrow()
-                moveFile(source, destination)
-                records.remove(record)
-                restored += record
-                scanMedia(destination)
+            try {
+                selected.forEach { record ->
+                    val source = File(record.binPath)
+                    val destination = File(record.originalPath)
+                    if (!source.isFile) throw IOException("Trashed photo is missing: ${record.binPath}")
+                    if (destination.exists()) throw IOException("Cannot restore; a file already exists at ${record.originalPath}")
+                    destination.parentFile?.mkdirsOrThrow()
+                    moveFile(source, destination)
+                    records.remove(record)
+                    restored += record
+                    touchDirectory(destination.parentFile)
+                    scanMedia(destination)
+                }
+                writeBinRecords(records)
+            } catch (failure: Throwable) {
+                restored.asReversed().forEach { record ->
+                    runCatchingPreservingCancellation {
+                        val restoredFile = File(record.originalPath)
+                        removeFromMediaStore(restoredFile.absolutePath)
+                        if (restoredFile.isFile) moveFile(restoredFile, File(record.binPath))
+                        scanMedia(File(record.binPath))
+                    }.exceptionOrNull()?.let { if (it !== failure) failure.addSuppressed(it) }
+                }
+                throw failure
             }
-            writeBinRecords(records)
             restored.mapNotNull { record ->
                 val file = File(record.originalPath)
                 record.toPhotoItem()?.copy(
@@ -289,6 +305,7 @@ class GalleryRepository(private val context: Context) {
         ensureNameAvailable(destination, source)
         if (!source.renameTo(destination)) throw IOException("Could not rename ${source.path}")
         updateMedia(source.absolutePath, destination)
+        touchDirectory(destination.parentFile)
         photo.copy(
             id = photoId(destination), path = destination.absolutePath, displayName = destination.nameWithoutExtension,
             albumPath = destination.parent ?: "", sizeBytes = destination.length(),
@@ -314,21 +331,17 @@ class GalleryRepository(private val context: Context) {
             if (source.canonicalFile == destination.canonicalFile) {
                 throw IllegalArgumentException("A photo cannot be moved into its own album.")
             }
-            val target = File(destination, source.name)
-            ensureNameAvailable(target, null)
+            val target = if (copy) availableCopyDestination(destination, source) else File(destination, source.name)
+            if (!copy) ensureNameAvailable(target, null)
             if (copy) {
                 source.copyTo(target, overwrite = false)
                 scanMedia(target)
             } else {
-                if (!source.renameTo(target)) {
-                    source.copyTo(target, overwrite = false)
-                    if (!source.delete()) {
-                        target.delete()
-                        throw IOException("Could not remove original photo: ${source.path}")
-                    }
-                }
+                moveFile(source, target)
                 updateMedia(source.absolutePath, target)
+                touchDirectory(source.parentFile)
             }
+            touchDirectory(destination)
             results += photo.copy(
                 id = photoId(target), path = target.absolutePath, displayName = target.nameWithoutExtension,
                 album = destination.name, albumPath = destination.absolutePath,
@@ -347,7 +360,11 @@ class GalleryRepository(private val context: Context) {
         if (!source.isDirectory) throw IOException("Album folder no longer exists: $albumPath")
         val destination = File(source.parentFile ?: throw IOException("Cannot rename a storage root"), name)
         ensureNameAvailable(destination, source)
+        val oldImagePaths = source.walkTopDown()
+            .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS }
+            .map { it.absolutePath }.toList()
         if (!source.renameTo(destination)) throw IOException("Could not rename album: $albumPath")
+        oldImagePaths.forEach(::removeFromMediaStore)
         updateMediaTree(destination)
         destination.absolutePath
     }
@@ -369,15 +386,16 @@ class GalleryRepository(private val context: Context) {
         val found = mutableListOf<PhotoItem>()
         val visited = HashSet<String>()
         fun walk(directory: File) {
-            val canonical = runCatching { directory.canonicalFile }.getOrNull() ?: return
+            val canonical = runCatchingPreservingCancellation { directory.canonicalFile }.getOrNull() ?: return
             val path = canonical.path
             if (!visited.add(path) || !canonical.isDirectory) return
             if (canonical.name.startsWith('.') || File(canonical, ".nomedia").isFile) return
+            if (canonical.name.equals("Movies", ignoreCase = true)) return
             canonical.listFiles()?.forEach { child ->
                 if (child.isDirectory) {
                     walk(child)
                 } else if (child.isFile && child.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS) {
-                    val absolute = runCatching { child.canonicalPath }.getOrNull() ?: child.absolutePath
+                    val absolute = runCatchingPreservingCancellation { child.canonicalPath }.getOrNull() ?: child.absolutePath
                     val (width, height) = imageDimensions(child)
                     val modified = child.lastModified()
                     found += PhotoItem(
@@ -446,7 +464,7 @@ class GalleryRepository(private val context: Context) {
         val dates = HashMap<String, Long>()
         if (!hasImageReadPermission() && !hasAllFilesAccess()) return dates
         val projection = arrayOf(MediaStore.Images.Media.DATA, MediaStore.Images.Media.DATE_TAKEN)
-        runCatching {
+        runCatchingPreservingCancellation {
             resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, null, null, null)?.use { cursor ->
                 val pathIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
                 val dateIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
@@ -464,7 +482,7 @@ class GalleryRepository(private val context: Context) {
         val roots = linkedMapOf<String, File>()
         fun addRoot(file: File?) {
             if (file == null) return
-            val root = runCatching {
+            val root = runCatchingPreservingCancellation {
                 val path = file.canonicalPath
                 val marker = "/Android/data/"
                 val index = path.indexOf(marker)
@@ -478,9 +496,10 @@ class GalleryRepository(private val context: Context) {
     }
 
     private fun isInSkippedDirectory(file: File): Boolean {
-        var directory = file.parentFile ?: return false
+        var directory: File? = file.parentFile ?: return false
         while (directory != null) {
-            if (directory.name.startsWith('.') || File(directory, ".nomedia").isFile) return true
+            if (directory.name.startsWith('.') || File(directory, ".nomedia").isFile ||
+                directory.name.equals("Movies", ignoreCase = true)) return true
             directory = directory.parentFile
         }
         return false
@@ -488,7 +507,7 @@ class GalleryRepository(private val context: Context) {
 
     private fun imageDimensions(file: File): Pair<Int, Int> {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { file.inputStream().use { BitmapFactory.decodeStream(it, null, options) } }
+        runCatchingPreservingCancellation { file.inputStream().use { BitmapFactory.decodeStream(it, null, options) } }
         return options.outWidth.coerceAtLeast(0) to options.outHeight.coerceAtLeast(0)
     }
 
@@ -505,7 +524,7 @@ class GalleryRepository(private val context: Context) {
 
     private fun safeAlbumDestination(path: String): File {
         val requested = File(path).canonicalFile
-        val roots = storageRoots().mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+        val roots = storageRoots().mapNotNull { runCatchingPreservingCancellation { it.canonicalFile }.getOrNull() }
         if (roots.none { requested.path == it.path || requested.path.startsWith(it.path + File.separator) }) {
             throw IllegalArgumentException("Destination must be inside shared device storage.")
         }
@@ -525,10 +544,27 @@ class GalleryRepository(private val context: Context) {
         val parent = destination.parentFile ?: return
         val collision = parent.listFiles()?.firstOrNull { child ->
             child.name.equals(destination.name, ignoreCase = true) &&
-                (source == null || runCatching { child.canonicalFile != source.canonicalFile }.getOrDefault(true))
+                (source == null || runCatchingPreservingCancellation { child.canonicalFile != source.canonicalFile }.getOrDefault(true))
         }
         if (collision != null) throw IOException("That name is already used")
     }
+
+    /** Select a free `_copy` name (then `_copy2`, `_copy3`, ...) without replacing a photo. */
+    private fun availableCopyDestination(directory: File, source: File): File {
+        val baseName = source.nameWithoutExtension
+        val extension = source.extensionWithDot()
+        var suffix = "_copy"
+        var counter = 2
+        var candidate = File(directory, baseName + suffix + extension)
+        while (nameExistsIgnoringCase(candidate)) {
+            suffix = "_copy${counter++}"
+            candidate = File(directory, baseName + suffix + extension)
+        }
+        return candidate
+    }
+
+    private fun nameExistsIgnoringCase(candidate: File): Boolean =
+        candidate.parentFile?.listFiles()?.any { it.name.equals(candidate.name, ignoreCase = true) } == true
 
     private fun updateMedia(oldPath: String, newFile: File) {
         removeFromMediaStore(oldPath)
@@ -537,34 +573,70 @@ class GalleryRepository(private val context: Context) {
 
     private fun updateMediaTree(directory: File) {
         directory.walkTopDown().filter { it.isFile && it.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS }
+            .filterNot(::isInSkippedDirectory)
             .forEach(::scanMedia)
     }
 
     private fun scanMedia(file: File) {
-        MediaScannerConnection.scanFile(appContext, arrayOf(file.absolutePath), null, null)
+        if (file.isFile && file.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS && !isInSkippedDirectory(file)) {
+            MediaScannerConnection.scanFile(appContext, arrayOf(file.absolutePath), null, null)
+        }
     }
 
     @Suppress("DEPRECATION")
     private fun removeFromMediaStore(path: String) {
-        runCatching {
-            resolver.delete(
-                MediaStore.Files.getContentUri("external"),
-                "${MediaStore.MediaColumns.DATA}=?",
-                arrayOf(path),
-            )
-        }
+        resolver.delete(
+            MediaStore.Files.getContentUri("external"),
+            "${MediaStore.MediaColumns.DATA}=?",
+            arrayOf(path),
+        )
     }
 
     private fun moveFile(source: File, target: File) {
         target.parentFile?.mkdirsOrThrow()
         if (target.exists()) throw IOException("That name is already used")
-        if (!source.renameTo(target)) {
-            source.copyTo(target, overwrite = false)
+        try {
+            Files.move(source.toPath(), target.toPath())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            copyAndDelete(source, target, failure)
+        } catch (failure: UnsupportedOperationException) {
+            copyAndDelete(source, target, failure)
+        }
+    }
+
+    private fun copyAndDelete(source: File, target: File, moveFailure: Throwable) {
+        if (!target.createNewFile()) throw IOException("That name is already used", moveFailure)
+        try {
+            if (!source.isFile) throw IOException("Source file is missing: ${source.path}")
+            source.copyTo(target, overwrite = true)
             if (!source.delete()) {
                 target.delete()
-                throw IOException("Could not remove original file: ${source.path}")
+                throw IOException("Could not remove original file: ${source.path}", moveFailure)
             }
+        } catch (cancelled: CancellationException) {
+            target.delete()
+            throw cancelled
+        } catch (failure: Throwable) {
+            target.delete()
+            if (failure is IOException) throw failure
+            throw IOException("Could not move file: ${source.path}", failure)
         }
+    }
+
+    private fun touchDirectory(directory: File?) {
+        if (directory != null && !directory.setLastModified(System.currentTimeMillis())) {
+            throw IOException("Could not update folder timestamp: ${directory.path}")
+        }
+    }
+
+    private inline fun <T> runCatchingPreservingCancellation(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        Result.failure(failure)
     }
 
     private fun File.mkdirsOrThrow() {
@@ -574,7 +646,7 @@ class GalleryRepository(private val context: Context) {
 
     private fun File.extensionWithDot(): String = extension.takeIf { it.isNotEmpty() }?.let { ".$it" }.orEmpty()
     private fun photoId(file: File): String = "photo:${canonicalPath(file.absolutePath).hashCode().toUInt().toString(16)}:${file.name}"
-    private fun canonicalPath(path: String): String = runCatching { File(path).canonicalPath }.getOrDefault(path)
+    private fun canonicalPath(path: String): String = runCatchingPreservingCancellation { File(path).canonicalPath }.getOrDefault(path)
 
     private fun Cursor.stringOrNull(index: Int): String? =
         if (index < 0 || isNull(index)) null else getString(index)
@@ -624,10 +696,10 @@ class GalleryRepository(private val context: Context) {
 
     private fun readBinRecords(): List<BinRecord> {
         if (!binIndex.isFile) return emptyList()
-        return runCatching {
+        return runCatchingPreservingCancellation {
             val array = JSONArray(binIndex.readText())
             (0 until array.length()).mapNotNull { index ->
-                runCatching { BinRecord.fromJson(array.getJSONObject(index)) }.getOrNull()
+                runCatchingPreservingCancellation { BinRecord.fromJson(array.getJSONObject(index)) }.getOrNull()
             }
         }.getOrDefault(emptyList())
     }

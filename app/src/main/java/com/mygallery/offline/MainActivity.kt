@@ -9,6 +9,7 @@ import android.Manifest
 import android.app.WallpaperManager
 import android.content.Intent
 import android.database.ContentObserver
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -17,11 +18,17 @@ import android.os.Looper
 import android.provider.Settings
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,14 +38,18 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,6 +66,7 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
@@ -65,6 +77,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,14 +89,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -94,6 +116,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -109,6 +132,14 @@ import com.mygallery.offline.data.GalleryTheme
 import com.mygallery.offline.data.PhotoItem
 import com.mygallery.offline.data.BinPurgeWorker
 import com.mygallery.offline.ui.BrandSplash
+import com.mygallery.offline.ui.DeleteAnimationHost
+import com.mygallery.offline.ui.GalleryAnimation
+import com.mygallery.offline.ui.GalleryAnimationKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -119,6 +150,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val DarkBg = Color(0xFF000000)
 private val DarkSurface = Color(0xFF141414)
@@ -134,16 +166,29 @@ private val LightBlue = Color(0xFF2F6FDC)
 private val LightLine = Color(0xFFE3E5E8)
 private val Danger = Color(0xFFFF6B60)
 
-private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN }
+private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY }
 private data class PhotoGroup(val title: String, val photos: List<PhotoItem>)
-private data class AlbumEntry(val id: String, val name: String, val path: String, val photos: List<PhotoItem>, val other: Boolean = false)
+private data class AlbumEntry(val id: String, val name: String, val path: String, val photos: List<PhotoItem>, val other: Boolean = false, val mosaicAlbums: List<AlbumEntry> = emptyList(), val mosaicAlbumCount: Int = 0)
+
+@androidx.compose.runtime.Stable
+private class SnapshotSelectionSet<E> : AbstractMutableSet<E>() {
+    private val values = mutableStateMapOf<E, Boolean>()
+    override val size: Int get() = values.size
+    override fun contains(element: E): Boolean = values.containsKey(element)
+    override fun add(element: E): Boolean = values.put(element, true) == null
+    override fun remove(element: E): Boolean = values.remove(element) != null
+    override fun clear() = values.clear()
+    override fun iterator(): MutableIterator<E> = values.keys.iterator()
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.BLACK
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
         setContent { GalleryApp() }
     }
 }
@@ -157,6 +202,7 @@ private fun GalleryApp() {
     val prefs by prefRepository.preferences.collectAsState(initial = GalleryPrefs())
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     var splash by remember { mutableStateOf(true) }
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -167,13 +213,22 @@ private fun GalleryApp() {
     var loading by remember { mutableStateOf(false) }
     var storageError by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableStateOf(Page.PHOTOS) }
-    var rootScroll by remember { mutableFloatStateOf(0f) }
+    val rootPagerState = rememberPagerState(initialPage = if (page == Page.ALBUMS) 1 else 0, pageCount = { 2 })
+    val photoScroll = remember { mutableFloatStateOf(0f) }
+    val albumScroll = remember { mutableFloatStateOf(0f) }
     var albumPath by remember { mutableStateOf("") }
     var albumTitle by remember { mutableStateOf("") }
     var albumParentOther by remember { mutableStateOf(false) }
     var binOrigin by remember { mutableStateOf(Page.ALBUMS) }
-    var selectedPhotos by remember { mutableStateOf(setOf<String>()) }
-    var selectedAlbums by remember { mutableStateOf(setOf<String>()) }
+    val selectedPhotos = remember { SnapshotSelectionSet<String>() }
+    val selectedAlbums = remember { SnapshotSelectionSet<String>() }
+    val measuredTileBounds = remember { mutableMapOf<String, Rect>() }
+    var viewerPhotoBounds by remember { mutableStateOf<Rect?>(null) }
+    var deleteTargetBounds by remember { mutableStateOf<Rect?>(null) }
+    var restoreTargetBounds by remember { mutableStateOf<Rect?>(null) }
+    var hiddenPhotoIds by remember { mutableStateOf(emptySet<String>()) }
+    var animationJobs by remember { mutableStateOf(emptyList<GalleryAnimation>()) }
+    var animationFirstFrame by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var viewerItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var viewerIndex by remember { mutableIntStateOf(0) }
     var viewerInfo by remember { mutableStateOf(false) }
@@ -182,6 +237,9 @@ private fun GalleryApp() {
     var dialog by remember { mutableStateOf<String?>(null) }
     var textInput by remember { mutableStateOf("") }
     var pendingDestination by remember { mutableStateOf<AlbumEntry?>(null) }
+    var moveSources by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var moveReturnPage by remember { mutableStateOf(Page.PHOTOS) }
+    var moveFromViewer by remember { mutableStateOf(false) }
     var sortChoice by remember { mutableStateOf(GalleryAlbumSortIds.MANUAL) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     val selectionMode = selectedPhotos.isNotEmpty() || selectedAlbums.isNotEmpty()
@@ -203,6 +261,16 @@ private fun GalleryApp() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    LaunchedEffect(page) {
+        val target = when (page) { Page.PHOTOS -> 0; Page.ALBUMS -> 1; else -> null }
+        if (target != null && rootPagerState.currentPage != target) rootPagerState.animateScrollToPage(target)
+    }
+    LaunchedEffect(rootPagerState) {
+        androidx.compose.runtime.snapshotFlow { rootPagerState.currentPage }.collect { current ->
+            if (page == Page.PHOTOS || page == Page.ALBUMS) page = if (current == 0) Page.PHOTOS else Page.ALBUMS
+        }
+    }
+
     DisposableEffect(context) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) { refreshTick++ }
@@ -220,12 +288,22 @@ private fun GalleryApp() {
         if (repository.storageAccess() != com.mygallery.offline.data.StorageAccess.NONE) {
             loading = true
             storageError = null
-            runCatching {
+            try {
                 photos = repository.scanPhotos()
                 binPhotos = repository.scanBin()
                 skipped = repository.scanSkippedFolders()
-            }.onFailure { storageError = it.localizedMessage ?: "Could not scan photos." }
-            loading = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: SecurityException) {
+                photos = emptyList()
+                binPhotos = emptyList()
+                skipped = emptyList()
+                permissionRefresh++
+            } catch (_: Exception) {
+                storageError = "Couldn’t load photos. Try again."
+            } finally {
+                loading = false
+            }
         }
     }
 
@@ -239,6 +317,14 @@ private fun GalleryApp() {
     val textColor = if (dark) DarkText else LightText
     val muted = if (dark) DarkMuted else LightMuted
     val accent = if (dark) DarkBlue else LightBlue
+    SideEffect {
+        activity?.window?.let { window ->
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !dark && viewerItems.isEmpty()
+            WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = !dark && viewerItems.isEmpty()
+        }
+    }
     val line = if (dark) DarkLine else LightLine
     val scheme = if (dark) darkColorScheme(
         primary = accent, onPrimary = Color.Black, background = bg, onBackground = textColor,
@@ -250,8 +336,10 @@ private fun GalleryApp() {
         onSurfaceVariant = muted, error = Color(0xFFD93025),
     )
 
-    val albumEntries = remember(photos, prefs.manuallyAddedOtherAlbumNames) {
-        photos.groupBy { it.albumPath }.map { (path, list) ->
+    var albumEntries by remember { mutableStateOf(emptyList<AlbumEntry>()) }
+    LaunchedEffect(photos, prefs.manuallyAddedOtherAlbumNames) {
+        albumEntries = withContext(Dispatchers.Default) {
+            photos.groupBy { it.albumPath }.map { (path, list) ->
             val sorted = list.sortedByDescending { it.dateTakenMillis }
             val name = File(path).name.ifBlank { "Photos" }
             val realOther = !path.contains("/DCIM/") && !path.contains("/Pictures/")
@@ -259,20 +347,32 @@ private fun GalleryApp() {
             val isCamera = path.endsWith("/DCIM/Camera", true) || name.equals("Camera", true)
             val id = if (isCamera) GalleryAlbumIds.CAMERA else path
             AlbumEntry(id, name, path, sorted, realOther || manualOther)
-        }.sortedBy { it.name.lowercase(Locale.ROOT) }
+            }.sortedBy { it.name.lowercase(Locale.ROOT) }
+        }
     }
     val selectedAlbumEntries = albumEntries.filter { it.path in selectedAlbums }
-    val activePhotos = when (page) {
-        Page.BIN -> binPhotos
-        Page.ALBUM -> if (albumPath == "__ALL__") photos.sortedByDescending { it.dateTakenMillis }
-            else photos.filter { it.albumPath == albumPath }.sortedByDescending { it.dateTakenMillis }
-        else -> photos.filter { it.albumPath == albumPath }.sortedByDescending { it.dateTakenMillis }
+    val albumByPath = remember(albumEntries) { albumEntries.associateBy { it.path } }
+    val photosByAlbum = remember(albumEntries) { albumEntries.associate { it.path to it.photos } }
+    var allPhotosSorted by remember { mutableStateOf(emptyList<PhotoItem>()) }
+    LaunchedEffect(photos) {
+        allPhotosSorted = withContext(Dispatchers.Default) { photos.sortedByDescending { it.dateTakenMillis } }
+    }
+    var visiblePhotoList by remember { mutableStateOf(emptyList<PhotoItem>()) }
+    LaunchedEffect(photos, albumByPath, prefs.albumShowInPhotos) {
+        visiblePhotoList = withContext(Dispatchers.Default) {
+            photos.filter { photo -> albumByPath[photo.albumPath]?.let { prefs.isAlbumShownInPhotos(it.id) } == true }
+                .sortedByDescending { it.dateTakenMillis }
+        }
+    }
+    val activePhotos = remember(page, albumPath, photosByAlbum, allPhotosSorted, binPhotos) {
+        when (page) {
+            Page.BIN -> binPhotos
+            Page.ALBUM -> if (albumPath == "__ALL__") allPhotosSorted else photosByAlbum[albumPath].orEmpty()
+            else -> photosByAlbum[albumPath].orEmpty()
+        }
     }
     val photosForPage = when (page) {
-        Page.PHOTOS -> photos.filter { photo ->
-            val entry = albumEntries.firstOrNull { it.path == photo.albumPath }
-            entry != null && prefs.isAlbumShownInPhotos(entry.id)
-        }.sortedByDescending { it.dateTakenMillis }
+        Page.PHOTOS -> visiblePhotoList
         Page.BIN -> binPhotos
         Page.ALBUM -> activePhotos
         else -> emptyList()
@@ -280,6 +380,58 @@ private fun GalleryApp() {
 
     fun showToast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+    suspend fun animatePhotoOperation(items: List<PhotoItem>, kind: GalleryAnimationKind, fromViewer: Boolean = false) {
+        val targetRect = if (kind == GalleryAnimationKind.RESTORE) restoreTargetBounds else deleteTargetBounds
+        if (targetRect == null) {
+            android.util.Log.w("GalleryAnimation", "No target bounds for $kind; continuing without animation")
+            return
+        }
+        val jobs = buildList {
+            items.take(8).forEachIndexed { index, item ->
+                val start = if (fromViewer) viewerPhotoBounds else measuredTileBounds[item.id]
+                android.util.Log.d("GalleryAnimation", "prepare kind=$kind photo=${item.id} start=$start target=$targetRect")
+                if (start != null) {
+                    val bitmap = withContext(Dispatchers.IO) {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(item.path, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
+                            var sample = 1
+                            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 384) sample *= 2
+                            BitmapFactory.decodeFile(item.path, BitmapFactory.Options().apply { inSampleSize = sample })
+                        }
+                    }
+                    android.util.Log.d("GalleryAnimation", "bitmap photo=${item.id} result=${bitmap?.width}x${bitmap?.height}")
+                    if (bitmap != null) add(
+                        GalleryAnimation(
+                            id = "${item.id}:${System.nanoTime()}", photoId = item.id, bitmap = bitmap, start = start,
+                            target = targetRect.center, kind = kind, staggerMs = index * 90,
+                            durationMs = if (kind == GalleryAnimationKind.RESTORE) 950 else if (fromViewer) 1000 else 900,
+                            completion = CompletableDeferred(),
+                        ),
+                    )
+                }
+            }
+        }
+        if (jobs.isEmpty()) {
+            android.util.Log.w("GalleryAnimation", "No drawable jobs for $kind; continuing without animation")
+            return
+        }
+        val firstFrame = CompletableDeferred<Unit>()
+        animationJobs = jobs
+        animationFirstFrame = firstFrame
+        var completed = false
+        try {
+            firstFrame.await()
+            hiddenPhotoIds = jobs.map { it.photoId }.toSet()
+            jobs.map { it.completion }.awaitAll()
+            completed = true
+        } finally {
+            if (!completed) hiddenPhotoIds = hiddenPhotoIds - jobs.map { it.photoId }.toSet()
+            animationJobs = emptyList()
+            animationFirstFrame = null
+            // Bitmaps are left to the GC: recycling while a draw pass is queued would crash.
+        }
     }
     fun launchAllFilesSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -289,12 +441,22 @@ private fun GalleryApp() {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
         }
     }
-    fun clearSelection() { selectedPhotos = emptySet(); selectedAlbums = emptySet() }
+    fun clearSelection() { selectedPhotos.clear(); selectedAlbums.clear() }
     fun doRefresh() { refreshTick++ }
+    fun commitPhotoMutation(items: List<PhotoItem>, fromBin: Boolean) {
+        val ids = items.map { it.id }.toSet()
+        if (fromBin) binPhotos = binPhotos.filterNot { it.id in ids } else photos = photos.filterNot { it.id in ids }
+        hiddenPhotoIds = hiddenPhotoIds - ids
+        doRefresh()
+    }
 
-    BackHandler(enabled = viewerItems.isNotEmpty() || selectionMode || page !in setOf(Page.PHOTOS, Page.ALBUMS)) {
+    BackHandler(enabled = dialog != null || sheet != null || viewerInfo || viewerItems.isNotEmpty() || selectionMode || page !in setOf(Page.PHOTOS, Page.ALBUMS)) {
         when {
-            viewerItems.isNotEmpty() -> { viewerItems = emptyList(); viewerInfo = false }
+            dialog != null -> dialog = null
+            sheet != null -> sheet = null
+            viewerInfo -> viewerInfo = false
+            page == Page.MOVE_COPY -> { page = moveReturnPage; if (moveFromViewer) clearSelection() }
+            viewerItems.isNotEmpty() -> { viewerItems = emptyList(); viewerInfo = false; viewerZoom = 1f }
             selectionMode -> clearSelection()
             page == Page.BIN -> { page = binOrigin; clearSelection() }
             page == Page.ALBUM && albumParentOther -> { page = Page.OTHER_ALBUMS; albumParentOther = false }
@@ -305,82 +467,137 @@ private fun GalleryApp() {
     }
 
     MaterialTheme(colorScheme = scheme) {
+        Box(Modifier.fillMaxSize()) {
         Surface(Modifier.fillMaxSize(), color = bg) {
             when {
                 splash -> BrandSplash()
                 repository.storageAccess() == com.mygallery.offline.data.StorageAccess.NONE -> AccessGate(
                     onAllFiles = ::launchAllFilesSettings,
                     onLimited = { readLauncher.launch(readPermission) },
-                    onSkip = { showToast("Allow image access to view photos on this device.") },
+                )
+                page == Page.MOVE_COPY -> MoveCopyScreen(
+                    entries = albumEntries,
+                    textColor = textColor, muted = muted, accent = accent, surface = surfaceColor,
+                    onBack = { page = moveReturnPage; if (moveFromViewer) clearSelection() },
+                    onPick = { entry -> pendingDestination = entry; dialog = "move_method" },
+                    onCreateAlbum = { textInput = ""; dialog = "new_album" },
                 )
                 viewerItems.isNotEmpty() -> ViewerScreen(
                     photos = viewerItems, index = viewerIndex.coerceIn(0, viewerItems.lastIndex),
                     showInfo = viewerInfo, zoom = viewerZoom,
-                    onBack = { viewerItems = emptyList(); viewerInfo = false },
+                    hidden = viewerItems.getOrNull(viewerIndex)?.id in hiddenPhotoIds,
+                    onBack = { viewerItems = emptyList(); viewerInfo = false; viewerZoom = 1f },
                     onIndex = { viewerIndex = it; viewerZoom = 1f; viewerInfo = false },
                     onZoom = { viewerZoom = it }, onInfo = { viewerInfo = !viewerInfo },
                     onDelete = {
                         val item = viewerItems.getOrNull(viewerIndex)
                         if (item != null) scope.launch {
-                            runCatching {
+                            try {
+                                animatePhotoOperation(listOf(item), if (item.isTrashed) GalleryAnimationKind.DELETE_FOREVER else GalleryAnimationKind.DELETE, fromViewer = true)
                                 if (item.isTrashed) repository.deleteForever(listOf(item.id)) else repository.trashPhotos(listOf(item))
-                            }.onSuccess {
-                                viewerItems = emptyList(); doRefresh()
-                                showToast(if (item.isTrashed) "Deleted forever" else "1 moved to Bin")
-                            }.onFailure { showToast(it.message ?: "Could not delete photo") }
+                                val updated = viewerItems.filterNot { it.id == item.id }
+                                commitPhotoMutation(listOf(item), fromBin = item.isTrashed)
+                                if (updated.isEmpty()) { viewerItems = emptyList(); viewerInfo = false }
+                                else { viewerItems = updated; viewerIndex = viewerIndex.coerceAtMost(updated.lastIndex); viewerInfo = false; viewerZoom = 1f }
+                                showToast(if (item.isTrashed) "Deleted forever" else "Moved to Bin")
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { hiddenPhotoIds = hiddenPhotoIds - item.id; showToast("Could not delete photo") }
                         }
                     },
+                    onPhotoBounds = { viewerPhotoBounds = it },
+                    onDeleteTargetBounds = { deleteTargetBounds = it },
                     onMore = { sheet = "viewer_more" }, onShare = { sharePhotos(context, listOfNotNull(viewerItems.getOrNull(viewerIndex))) },
+                    onEdit = { editPhoto(context, viewerItems.getOrNull(viewerIndex)) },
                     bg = Color.Black,
                 )
                 else -> Box(Modifier.fillMaxSize().background(bg)) {
                     when (page) {
-                        Page.PHOTOS, Page.ALBUM -> PhotoGrid(
-                            photos = photosForPage, columns = prefs.columns,
-                            selected = selectedPhotos, selectionMode = selectedPhotos.isNotEmpty(),
-                            topSpacer = if (selectionMode) 64.dp else if (page == Page.ALBUM) 64.dp else 152.dp,
-                            bottomSpace = if (selectionMode) 78.dp else 16.dp,
+                        Page.PHOTOS, Page.ALBUMS -> HorizontalPager(
+                            state = rootPagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            beyondViewportPageCount = 1,
+                            userScrollEnabled = !selectionMode,
+                            key = { it },
+                        ) { rootPageIndex ->
+                            if (rootPageIndex == 0) PhotoGrid(
+                                photos = visiblePhotoList,
+                                columns = prefs.columns,
+                                selected = selectedPhotos,
+                                hiddenIds = hiddenPhotoIds,
+                                onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
+                                selectionMode = selectedPhotos.isNotEmpty(),
+                                topSpacer = if (selectionMode) statusInset + 64.dp else statusInset + 128.dp,
+                                bottomSpace = if (selectionMode) 78.dp else 16.dp,
+                                muted = muted, textColor = textColor, accent = accent, line = line,
+                                onTap = { item ->
+                                    if (selectedPhotos.isNotEmpty()) selectedPhotos.remove(item.id)
+                                    else { viewerItems = visiblePhotoList; viewerIndex = visiblePhotoList.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false }
+                                },
+                                onLong = { item -> selectedPhotos.add(item.id); selectedAlbums.clear() },
+                                onDate = { group ->
+                                    val allSelected = group.isNotEmpty() && group.all { it.id in selectedPhotos }
+                                    group.forEach { if (allSelected) selectedPhotos.remove(it.id) else selectedPhotos.add(it.id) }
+                                },
+                                onZoomColumns = { new -> scope.launch { prefRepository.setColumns(new) } },
+                                onScroll = { photoScroll.floatValue = it },
+                            ) else AlbumListScreen(
+                                entries = albumEntries,
+                                dockOrder = prefs.dockOrder,
+                                manualOrder = prefs.manualMoreOrder,
+                                sortId = prefs.albumSortId,
+                                inOtherScreen = false,
+                                selected = selectedAlbums,
+                                selectedMode = selectedAlbums.isNotEmpty(),
+                                topSpacer = if (selectionMode) statusInset + 64.dp else statusInset + 128.dp,
+                                bg = bg, textColor = textColor, muted = muted, accent = accent, line = line,
+                                binCount = binPhotos.size,
+                                onOpen = { entry, fromOther ->
+                                    if (selectedAlbums.isNotEmpty()) {
+                                        if (entry.path.isNotEmpty()) { if (entry.path in selectedAlbums) selectedAlbums.remove(entry.path) else selectedAlbums.add(entry.path) }
+                                    } else if (entry.id == GalleryAlbumIds.ALL_PHOTOS) {
+                                        albumPath = "__ALL__"; albumTitle = "All Photos"; albumParentOther = false; page = Page.ALBUM
+                                    } else {
+                                        albumPath = entry.path; albumTitle = entry.name; albumParentOther = fromOther; page = Page.ALBUM
+                                    }
+                                },
+                                onLong = { entry -> if (entry.id != GalleryAlbumIds.ALL_PHOTOS) { selectedAlbums.add(entry.path); selectedPhotos.clear() } },
+                                onOpenOther = { page = Page.OTHER_ALBUMS },
+                                onOpenBin = { binOrigin = Page.ALBUMS; page = Page.BIN },
+                                onTapSort = { sheet = "sort" },
+                                onScroll = { albumScroll.floatValue = it },
+                            )
+                        }
+                        Page.ALBUM -> PhotoGrid(
+                            photos = activePhotos, columns = prefs.columns, selected = selectedPhotos,
+                            hiddenIds = hiddenPhotoIds,
+                            onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
+                            selectionMode = selectedPhotos.isNotEmpty(), topSpacer = statusInset + 64.dp,
+                            bottomSpace = if (selectedPhotos.isNotEmpty()) 78.dp else 16.dp,
                             muted = muted, textColor = textColor, accent = accent, line = line,
                             onTap = { item ->
-                                if (selectedPhotos.isNotEmpty()) selectedPhotos = selectedPhotos - item.id
-                                else { viewerItems = photosForPage; viewerIndex = photosForPage.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false }
+                                if (selectedPhotos.isNotEmpty()) selectedPhotos.remove(item.id)
+                                else { viewerItems = activePhotos; viewerIndex = activePhotos.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false }
                             },
-                            onLong = { item -> selectedPhotos = selectedPhotos + item.id; selectedAlbums = emptySet() },
-                            onDate = { group ->
-                                val ids = group.map { it.id }.toSet()
-                                selectedPhotos = if (selectedPhotos.containsAll(ids)) selectedPhotos - ids else selectedPhotos + ids
-                            },
-                            onZoomColumns = { new -> scope.launch { prefRepository.setColumns(new) } },
-                            onScroll = { rootScroll = it },
+                            onLong = { item -> selectedPhotos.add(item.id); selectedAlbums.clear() },
+                            onDate = { group -> val allSelected = group.isNotEmpty() && group.all { it.id in selectedPhotos }; group.forEach { if (allSelected) selectedPhotos.remove(it.id) else selectedPhotos.add(it.id) } },
+                            onZoomColumns = { new -> scope.launch { prefRepository.setColumns(new) } }, onScroll = { photoScroll.floatValue = it },
                         )
-                        Page.ALBUMS, Page.OTHER_ALBUMS -> AlbumListScreen(
-                            entries = albumEntries,
-                            dockOrder = prefs.dockOrder,
-                            manualOrder = prefs.manualMoreOrder,
-                            sortId = prefs.albumSortId,
-                            inOtherScreen = page == Page.OTHER_ALBUMS,
-                            selected = selectedAlbums,
-                            selectedMode = selectedAlbums.isNotEmpty(),
-                            topSpacer = if (selectionMode) 64.dp else 152.dp,
+                        Page.OTHER_ALBUMS -> AlbumListScreen(
+                            entries = albumEntries, dockOrder = prefs.dockOrder, manualOrder = prefs.manualMoreOrder,
+                            sortId = prefs.albumSortId, inOtherScreen = true, selected = selectedAlbums,
+                            selectedMode = selectedAlbums.isNotEmpty(), topSpacer = statusInset + 64.dp,
                             bg = bg, textColor = textColor, muted = muted, accent = accent, line = line,
                             binCount = binPhotos.size,
                             onOpen = { entry, fromOther ->
-                                if (selectedAlbums.isNotEmpty()) {
-                                    if (entry.path.isNotEmpty()) selectedAlbums = if (entry.path in selectedAlbums) selectedAlbums - entry.path else selectedAlbums + entry.path
-                                } else if (entry.id == GalleryAlbumIds.ALL_PHOTOS) {
-                                    albumPath = "__ALL__"; albumTitle = "All Photos"; albumParentOther = false; page = Page.ALBUM
-                                } else {
-                                    albumPath = entry.path; albumTitle = entry.name; albumParentOther = fromOther; page = Page.ALBUM
-                                }
+                                if (selectedAlbums.isNotEmpty()) { if (entry.path in selectedAlbums) selectedAlbums.remove(entry.path) else selectedAlbums.add(entry.path) }
+                                else { albumPath = entry.path; albumTitle = entry.name; albumParentOther = fromOther; page = Page.ALBUM }
                             },
-                            onLong = { entry -> if (entry.id != GalleryAlbumIds.ALL_PHOTOS) { selectedAlbums = selectedAlbums + entry.path; selectedPhotos = emptySet() } },
-                            onOpenOther = { page = Page.OTHER_ALBUMS },
-                            onOpenBin = { binOrigin = page; page = Page.BIN },
-                            onTapSort = { sheet = "sort" },
-                            onScroll = { rootScroll = it },
+                            onLong = { entry -> if (entry.path.isNotEmpty()) { selectedAlbums.add(entry.path); selectedPhotos.clear() } },
+                            onOpenOther = {}, onOpenBin = { binOrigin = Page.OTHER_ALBUMS; page = Page.BIN },
+                            onTapSort = { sheet = "sort" }, onScroll = { albumScroll.floatValue = it },
                         )
                         Page.SETTINGS -> SettingsScreen(
-                            prefs = prefs, skipped = skipped, muted = muted, textColor = textColor, accent = accent, line = line,
+                            prefs = prefs, skipped = skipped, topInset = statusInset + 64.dp, muted = muted, textColor = textColor, accent = accent, line = line,
                             onTheme = { value -> scope.launch { prefRepository.setTheme(value) } },
                             onColumns = { value -> scope.launch { prefRepository.setColumns(value) } },
                             onBack = { page = Page.PHOTOS },
@@ -388,46 +605,47 @@ private fun GalleryApp() {
                         )
                         Page.BIN -> PhotoGrid(
                             photos = binPhotos, columns = prefs.columns, selected = selectedPhotos,
-                            selectionMode = selectedPhotos.isNotEmpty(), topSpacer = 64.dp,
+                            hiddenIds = hiddenPhotoIds,
+                            onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
+                            selectionMode = selectedPhotos.isNotEmpty(), topSpacer = statusInset + 64.dp,
                             bottomSpace = if (selectedPhotos.isNotEmpty()) 78.dp else 12.dp,
                             muted = muted, textColor = textColor, accent = accent, line = line,
                             onTap = { item ->
-                                if (selectedPhotos.isNotEmpty()) selectedPhotos = selectedPhotos - item.id
+                                if (selectedPhotos.isNotEmpty()) selectedPhotos.remove(item.id)
                                 else { viewerItems = binPhotos; viewerIndex = binPhotos.indexOfFirst { it.id == item.id }.coerceAtLeast(0) }
                             },
-                            onLong = { item -> selectedPhotos = selectedPhotos + item.id },
-                            onDate = { group -> val ids = group.map { it.id }.toSet(); selectedPhotos = if (selectedPhotos.containsAll(ids)) emptySet() else selectedPhotos + ids },
+                            onLong = { item -> selectedPhotos.add(item.id) },
+                            onDate = { group -> val allSelected = group.isNotEmpty() && group.all { it.id in selectedPhotos }; if (allSelected) selectedPhotos.clear() else group.forEach { selectedPhotos.add(it.id) } },
                             onZoomColumns = { new -> scope.launch { prefRepository.setColumns(new) } },
                             onScroll = {},
                         )
+                        Page.MOVE_COPY -> Unit
                     }
 
-                    if (page == Page.PHOTOS && !selectionMode) RootHeader(
-                        selectedTab = Page.PHOTOS, scroll = rootScroll,
-                        onPhotos = { rootScroll = 0f }, onAlbums = { page = Page.ALBUMS; rootScroll = 0f },
-                        onGrid = { scope.launch { prefRepository.cycleColumns() } }, onSort = {}, onSettings = { page = Page.SETTINGS },
-                        textColor = textColor, muted = muted, accent = accent, bg = bg,
-                    )
-                    if (page == Page.ALBUMS && !selectionMode) RootHeader(
-                        selectedTab = Page.ALBUMS, scroll = rootScroll,
-                        onPhotos = { page = Page.PHOTOS; rootScroll = 0f }, onAlbums = { rootScroll = 0f }, onGrid = {}, onSort = { sheet = "sort" }, onSettings = { page = Page.SETTINGS },
+                    if (page in setOf(Page.PHOTOS, Page.ALBUMS) && !selectionMode) RootHeader(
+                        selectedTab = if (page == Page.ALBUMS) Page.ALBUMS else Page.PHOTOS,
+                        pagerState = rootPagerState, photoScroll = photoScroll, albumScroll = albumScroll, statusInset = statusInset,
+                        onPhotos = { if (page == Page.PHOTOS) photoScroll.floatValue = 0f else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(220)) } },
+                        onAlbums = { if (page == Page.ALBUMS) albumScroll.floatValue = 0f else scope.launch { rootPagerState.animateScrollToPage(1, animationSpec = tween(220)) } },
+                        onGrid = { if (page == Page.PHOTOS) scope.launch { prefRepository.cycleColumns() } else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { page = Page.SETTINGS },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
                     )
                     if (selectionMode) SelectionTopBar(
                         count = if (selectedPhotos.isNotEmpty()) selectedPhotos.size else selectedAlbums.size,
+                        allSelected = if (selectedPhotos.isNotEmpty()) photosForPage.isNotEmpty() && selectedPhotos.size >= photosForPage.size && photosForPage.all { it.id in selectedPhotos } else selectedAlbumEntries.isNotEmpty() && albumEntries.filter { it.id != GalleryAlbumIds.ALL_PHOTOS && (page != Page.OTHER_ALBUMS || it.other) }.all { it.path in selectedAlbums },
                         onClear = ::clearSelection, onToggleAll = {
                             if (selectedPhotos.isNotEmpty()) {
                                 val all = photosForPage.map { it.id }.toSet()
-                                selectedPhotos = if (selectedPhotos.containsAll(all)) emptySet() else all
+                                if (selectedPhotos.containsAll(all)) selectedPhotos.clear() else { selectedPhotos.clear(); selectedPhotos.addAll(all) }
                             } else {
                                 val all = albumEntries.filter { it.id != GalleryAlbumIds.ALL_PHOTOS && (page != Page.OTHER_ALBUMS || it.other) }.map { it.path }.toSet()
-                                selectedAlbums = if (selectedAlbums.containsAll(all)) emptySet() else all
+                                if (selectedAlbums.containsAll(all)) selectedAlbums.clear() else { selectedAlbums.clear(); selectedAlbums.addAll(all) }
                             }
                         }, bg = surfaceColor, textColor = textColor, accent = accent,
                     )
                     if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN) && !selectionMode) SubPageHeader(
                         title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; else -> "" },
-                        showGrid = page == Page.ALBUM, textColor = textColor, onBack = {
+                        showGrid = page == Page.ALBUM, showSettings = page != Page.BIN, textColor = textColor, onBack = {
                             when (page) {
                                 Page.BIN -> page = binOrigin
                                 Page.ALBUM -> if (albumParentOther) page = Page.OTHER_ALBUMS else page = Page.ALBUMS
@@ -441,22 +659,49 @@ private fun GalleryApp() {
                         isAlbumSelection = selectedAlbums.isNotEmpty(),
                         renameEnabled = selectedAlbums.size == 1,
                         textColor = textColor, line = line,
+                        onTargetBounds = { action, bounds ->
+                            when (action) {
+                                "Delete" -> deleteTargetBounds = bounds
+                                "Restore" -> restoreTargetBounds = bounds
+                            }
+                        },
                         onAction = { action ->
                             when (action) {
                                 "Share" -> if (selectedAlbums.isNotEmpty()) sharePhotos(context, selectedAlbumEntries.flatMap { it.photos }) else sharePhotos(context, photosForPage.filter { it.id in selectedPhotos })
-                                "Move/Copy" -> sheet = "move"
+                                "Move/Copy" -> {
+                                    moveSources = photosForPage.filter { it.id in selectedPhotos }
+                                    moveReturnPage = page; moveFromViewer = false; page = Page.MOVE_COPY
+                                }
                                 "Create" -> sheet = "create"
                                 "Delete" -> if (page == Page.BIN) scope.launch {
-                                    runCatching { repository.deleteForever(selectedPhotos.toList()) }.onSuccess { clearSelection(); doRefresh(); showToast("Deleted forever") }.onFailure { showToast(it.message ?: "Delete failed") }
+                                    val items = binPhotos.filter { it.id in selectedPhotos }
+                                    try {
+                                        animatePhotoOperation(items, GalleryAnimationKind.DELETE_FOREVER)
+                                        repository.deleteForever(items.map { it.id })
+                                        commitPhotoMutation(items, fromBin = true)
+                                        clearSelection(); showToast("Deleted forever")
+                                    } catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (failure: Exception) { hiddenPhotoIds = hiddenPhotoIds - items.map { it.id }.toSet(); showToast(failure.message ?: "Delete failed") }
                                 } else if (selectedAlbums.isNotEmpty()) dialog = "delete_albums" else scope.launch {
-                                    runCatching { repository.trashPhotos(photosForPage.filter { it.id in selectedPhotos }) }
-                                        .onSuccess { val n = selectedPhotos.size; clearSelection(); doRefresh(); showToast("$n moved to Bin") }
-                                        .onFailure { showToast(it.message ?: "Could not move photos to Bin") }
+                                    val items = photosForPage.filter { it.id in selectedPhotos }
+                                    try {
+                                        animatePhotoOperation(items, GalleryAnimationKind.DELETE)
+                                        repository.trashPhotos(items)
+                                        val count = items.size
+                                        commitPhotoMutation(items, fromBin = false)
+                                        clearSelection(); showToast("$count moved to Bin")
+                                    } catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (failure: Exception) { hiddenPhotoIds = hiddenPhotoIds - items.map { it.id }.toSet(); showToast(failure.message ?: "Could not move photos to Bin") }
                                 }
                                 "Restore" -> scope.launch {
-                                    runCatching { repository.restorePhotos(selectedPhotos.toList()) }
-                                        .onSuccess { clearSelection(); doRefresh(); showToast("Restored") }
-                                        .onFailure { showToast(it.message ?: "Restore failed") }
+                                    val items = binPhotos.filter { it.id in selectedPhotos }
+                                    try {
+                                        animatePhotoOperation(items, GalleryAnimationKind.RESTORE)
+                                        repository.restorePhotos(items.map { it.id })
+                                        commitPhotoMutation(items, fromBin = true)
+                                        clearSelection(); showToast("Restored")
+                                    } catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (failure: Exception) { hiddenPhotoIds = hiddenPhotoIds - items.map { it.id }.toSet(); showToast(failure.message ?: "Restore failed") }
                                 }
                                 "More" -> sheet = if (selectedAlbums.isNotEmpty()) "album_more" else "photo_more"
                                 "Rename" -> { textInput = selectedAlbumEntries.firstOrNull()?.name.orEmpty(); dialog = "rename_album" }
@@ -498,7 +743,7 @@ private fun GalleryApp() {
                             Text("Total size                    ${"%.1f".format(Locale.ROOT, selected.sumOf { it.sizeBytes } / 1048576.0)} MB", color = muted, modifier = Modifier.padding(vertical = 7.dp))
                         }
                         "album_more" -> {
-                            SheetRow("Select all", onClick = { selectedAlbums = albumEntries.map { it.path }.toSet(); sheet = null })
+                            SheetRow("Select all", onClick = { selectedAlbums.clear(); selectedAlbums.addAll(albumEntries.map { it.path }); sheet = null })
                             SheetRow(if (selectedAlbumEntries.all { it.path in prefs.dockOrder }) "Move to More Albums" else "Pin to dock", onClick = {
                                 val newDock = prefs.dockOrder.toMutableList()
                                 selectedAlbumEntries.forEach { entry ->
@@ -507,9 +752,17 @@ private fun GalleryApp() {
                                 }
                                 scope.launch { prefRepository.setDockOrder(newDock) }; clearSelection(); sheet = null
                             })
-                            SheetRow("Add to Other Albums", onClick = { scope.launch { prefRepository.setManuallyAddedOtherAlbumNames(prefs.manuallyAddedOtherAlbumNames + selectedAlbumEntries.map { it.path }) }; clearSelection(); sheet = null })
-                            SheetRow("Show in Photos", onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, true) } }; clearSelection(); sheet = null })
-                            SheetRow("Hide from Photos", onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, false) } }; clearSelection(); sheet = null })
+                            if (selectedAlbumEntries.any { !it.other }) SheetRow("Add to Other Albums", onClick = {
+                                scope.launch { prefRepository.setManuallyAddedOtherAlbumNames(prefs.manuallyAddedOtherAlbumNames + selectedAlbumEntries.filterNot { it.other }.map { it.path }) }
+                                showToast("${selectedAlbumEntries.count { !it.other }} moved to Other Albums"); clearSelection(); sheet = null
+                            })
+                            if (selectedAlbumEntries.any { entry -> prefs.manuallyAddedOtherAlbumNames.any { it.equals(entry.path, true) || it.equals(entry.name, true) } }) SheetRow("Remove from Other Albums", onClick = {
+                                val removable = selectedAlbumEntries.filter { entry -> prefs.manuallyAddedOtherAlbumNames.any { it.equals(entry.path, true) || it.equals(entry.name, true) } }
+                                scope.launch { prefRepository.setManuallyAddedOtherAlbumNames(prefs.manuallyAddedOtherAlbumNames.filterNot { name -> removable.any { it.path.equals(name, true) || it.name.equals(name, true) } }) }
+                                showToast("Removed from Other Albums"); clearSelection(); sheet = null
+                            })
+                            if (selectedAlbumEntries.any { !prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Show in Photos", onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, true) } }; showToast("Now shown in Photos"); clearSelection(); sheet = null })
+                            if (selectedAlbumEntries.all { prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Hide from Photos", onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, false) } }; showToast("Hidden from Photos"); clearSelection(); sheet = null })
                         }
                         "move" -> {
                             Text("Choose an album", color = muted, modifier = Modifier.padding(bottom = 8.dp))
@@ -523,10 +776,19 @@ private fun GalleryApp() {
                         "create" -> listOf("Collage", "Slideshow", "GIF").forEach { SheetRow(it, onClick = { sheet = null; showToast("Saved to Pictures/Created") }) }
                         "skipped" -> {
                             if (skipped.isEmpty()) Text("No skipped folders found.", color = muted, modifier = Modifier.padding(vertical = 8.dp))
-                            skipped.forEach { Text("${it.path}\n${it.reason}", color = muted, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) }
+                            skipped.take(100).forEach { row ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(row.path, modifier = Modifier.weight(1f), color = muted, fontSize = 13.sp)
+                                    Text(row.reason, color = muted, fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp))
+                                }
+                            }
+                            if (skipped.size > 100) Text("and ${skipped.size - 100} more", color = muted, modifier = Modifier.padding(vertical = 8.dp))
                         }
                         "viewer_more" -> {
-                            SheetRow("Move/Copy", onClick = { sheet = "move" })
+                            SheetRow("Move/Copy", onClick = {
+                                moveSources = listOfNotNull(viewerItems.getOrNull(viewerIndex))
+                                moveReturnPage = page; moveFromViewer = true; page = Page.MOVE_COPY; sheet = null
+                            })
                             SheetRow("Rename", onClick = { textInput = viewerItems.getOrNull(viewerIndex)?.displayName.orEmpty(); dialog = "rename_viewer"; sheet = null })
                             SheetRow("Set as wallpaper", onClick = { setWallpaper(context, viewerItems.getOrNull(viewerIndex)); sheet = null })
                             SheetRow("Google Lens", onClick = { openLens(context, viewerItems.getOrNull(viewerIndex), ::showToast); sheet = null })
@@ -541,7 +803,7 @@ private fun GalleryApp() {
                 "rename_photo", "rename_viewer", "rename_album", "new_album" -> AlertDialog(
                     onDismissRequest = { dialog = null },
                     title = { Text(when (dialog) { "rename_album" -> "Rename album"; "new_album" -> "New album"; else -> "Rename" }) },
-                    text = { OutlinedTextField(value = textInput, onValueChange = { textInput = it }, singleLine = true, label = { Text("Name") }) },
+                    text = { OutlinedTextField(value = textInput, onValueChange = { textInput = it }, singleLine = true, label = { Text(if (dialog == "new_album") "Album name" else "Name") }) },
                     confirmButton = { TextButton(onClick = {
                         val type = dialog
                         dialog = null
@@ -551,24 +813,67 @@ private fun GalleryApp() {
                                 if (selected == null) return@launch
                                 runCatching { repository.renameAlbum(selected.path, textInput) }
                                     .onSuccess { clearSelection(); doRefresh(); showToast("Renamed") }
-                                    .onFailure { showToast(it.message ?: "Rename failed") }
+                                    .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
                             }
                             "new_album" -> scope.launch {
                                 val root = File(Environment.getExternalStorageDirectory(), "Pictures")
-                                runCatching { repository.createAlbum(root.absolutePath, textInput) }
-                                    .onSuccess { doRefresh(); showToast("Album created") }
-                                    .onFailure { showToast(it.message ?: "Could not create album") }
+                                try {
+                                    val path = repository.createAlbum(root.absolutePath, textInput)
+                                    doRefresh()
+                                    if (page == Page.MOVE_COPY) {
+                                        pendingDestination = AlbumEntry("new:$path", textInput.trim(), path, emptyList())
+                                        dialog = "move_method"
+                                    } else showToast("Album created")
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (failure: Exception) { showToast(failure.message ?: "Could not create album") }
                             }
                             else -> scope.launch {
                                 val item = if (type == "rename_viewer") viewerItems.getOrNull(viewerIndex) else photosForPage.firstOrNull { it.id in selectedPhotos }
                                 if (item != null) runCatching { repository.renamePhoto(item, textInput) }
                                     .onSuccess { viewerItems = emptyList(); clearSelection(); doRefresh(); showToast("Renamed") }
-                                    .onFailure { showToast(it.message ?: "Rename failed") }
+                                    .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
                             }
                         }
                     }) { Text(if (dialog == "new_album") "Create" else "Rename", color = accent) } },
                     dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
                 )
+                "move_method" -> Dialog(onDismissRequest = { dialog = null }) {
+                    Surface(
+                        modifier = Modifier.widthIn(max = 347.5.dp).fillMaxWidth().height(298.dp),
+                        shape = RoundedCornerShape(46.dp),
+                        color = if (dark) Color(0xFF2B2B2B) else Color(0xFFF1F2F4),
+                        tonalElevation = 0.dp,
+                    ) {
+                        Box(Modifier.fillMaxSize()) {
+                            Text("Select a method to add", modifier = Modifier.align(Alignment.TopCenter).padding(top = 44.dp), color = accent, fontSize = 18.sp, textAlign = TextAlign.Center)
+                            listOf("Copy", "Move", "Cancel").forEachIndexed { index, label ->
+                                val top = listOf(104.5f, 164.1f, 224.6f)[index]
+                                Box(Modifier.fillMaxWidth().height(60.dp).offset(y = top.dp).clickable {
+                                    if (label == "Cancel") { dialog = null; return@clickable }
+                                    val destination = pendingDestination ?: return@clickable
+                                    val copying = label == "Copy"
+                                    dialog = null
+                                    scope.launch {
+                                        try {
+                                            repository.moveOrCopyPhotos(moveSources, destination.path, copying)
+                                            val sourceIds = moveSources.map { it.id }.toSet()
+                                            if (!copying && moveFromViewer) {
+                                                val remaining = viewerItems.filterNot { it.id in sourceIds }
+                                                viewerItems = remaining
+                                                if (remaining.isEmpty()) viewerInfo = false else viewerIndex = viewerIndex.coerceAtMost(remaining.lastIndex)
+                                            }
+                                            clearSelection(); doRefresh(); page = moveReturnPage
+                                            showToast(if (copying) "Copied to ${destination.name}" else "Moved to ${destination.name}")
+                                        } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { showToast(if (copying) "Could not copy photos" else "Could not move photos") }
+                                    }
+                                }, contentAlignment = Alignment.Center) {
+                                    Text(label, color = accent, fontSize = 18.sp, textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                    }
+                }
                 "delete_albums" -> AlertDialog(
                     onDismissRequest = { dialog = null },
                     title = { Text("Delete ${selectedAlbums.size} album${if (selectedAlbums.size == 1) "" else "s"}?") },
@@ -576,72 +881,156 @@ private fun GalleryApp() {
                     confirmButton = { TextButton(onClick = {
                         dialog = null
                         scope.launch {
-                            runCatching { repository.trashPhotos(selectedAlbumEntries.flatMap { it.photos }) }
-                                .onSuccess { clearSelection(); doRefresh(); showToast("Moved to Bin") }
-                                .onFailure { showToast(it.message ?: "Delete failed") }
+                            val items = selectedAlbumEntries.flatMap { it.photos }.distinctBy { it.id }
+                            try {
+                                animatePhotoOperation(items, GalleryAnimationKind.DELETE)
+                                repository.trashPhotos(items)
+                                commitPhotoMutation(items, fromBin = false)
+                                clearSelection(); showToast("Moved to Bin")
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (failure: Exception) { hiddenPhotoIds = hiddenPhotoIds - items.map { it.id }.toSet(); showToast(failure.message ?: "Delete failed") }
                         }
                     }) { Text("Delete", color = Danger) } },
                     dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
                 )
             }
         }
+        if (animationJobs.isNotEmpty()) animationFirstFrame?.let { DeleteAnimationHost(animationJobs, it) }
+        }
     }
 }
 
 @Composable
-private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit, onSkip: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Color(0xFF14213D)).padding(horizontal = 28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+private fun MoveCopyScreen(
+    entries: List<AlbumEntry>, textColor: Color, muted: Color, accent: Color, surface: Color,
+    onBack: () -> Unit, onPick: (AlbumEntry) -> Unit, onCreateAlbum: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Back", tint = textColor) }
+            Text("Move/Copy", color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        }
+        LazyColumn(contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())) {
+            item {
+                Row(Modifier.fillMaxWidth().clickable(onClick = onCreateAlbum).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x40808080)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Folder, "Create New Album", tint = muted)
+                        Text("+", color = muted, fontSize = 20.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 7.dp, bottom = 1.dp))
+                    }
+                    Text("Create New Album", color = textColor, fontSize = 16.sp, modifier = Modifier.padding(start = 16.dp))
+                }
+            }
+            items(entries, key = { it.path }) { entry ->
+                Row(Modifier.fillMaxWidth().clickable { onPick(entry) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val cover = entry.photos.maxByOrNull { it.dateTakenMillis }
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(surface), contentAlignment = Alignment.Center) {
+                        if (cover != null) AsyncImage(model = File(cover.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        else Icon(Icons.Outlined.Folder, null, tint = muted)
+                    }
+                    Text(entry.name, color = textColor, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Image(painterResource(R.mipmap.app_icon), contentDescription = "MyGallery", modifier = Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)))
         Spacer(Modifier.height(28.dp))
         Text("MyGallery", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(16.dp))
         Text("Gallery needs access to your files to show your photos. Nothing leaves your device.", color = Color(0xFFE1E6F0), fontSize = 16.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(24.dp))
-        Button(onClick = onAllFiles, modifier = Modifier.fillMaxWidth()) { Text("Allow file access") }
-        TextButton(onClick = onLimited) { Text("Continue with limited photo access", color = Color.White) }
-        TextButton(onClick = onSkip) { Text("Not now", color = Color(0xFFB8C5DC)) }
+        Button(onClick = onAllFiles, modifier = Modifier.fillMaxWidth()) { Text("Allow access") }
+        TextButton(onClick = onLimited) { Text("Use limited access", color = Color.White) }
     }
 }
 
 @Composable
-private fun RootHeader(selectedTab: Page, scroll: Float, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height((152f - 96f * scroll.coerceIn(0f, 1f)).dp).background(bg)) {
+private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(statusInset + 128.dp)) {
         val w = maxWidth
-        val p = scroll.coerceIn(0f, 1f)
-        val size = (32f + (w.value * .0578f - 32f) * p).sp
-        val top = (95.5f + (w.value * .0592f - 95.5f) * p).dp
-        val photosLeft = (29.2f + (w.value * .282f - 29.2f) * p).dp
-        val albumsExpanded = 29.2f + 94f + 18.8f
-        val albumsLeft = (albumsExpanded + (w.value * .527f - albumsExpanded) * p).dp
-        val activeColor = if (p >= .7f) Color(0xFF168CF0) else textColor
-        Text("Photos", modifier = Modifier.offset(photosLeft, top).clickable(onClick = onPhotos), color = if (selectedTab == Page.PHOTOS) activeColor else muted, fontSize = size, fontWeight = if (p >= .5f) FontWeight.Medium else FontWeight.Light, maxLines = 1)
-        Text("Albums", modifier = Modifier.offset(albumsLeft, top).clickable(onClick = onAlbums), color = if (selectedTab == Page.ALBUMS) activeColor else muted, fontSize = size, fontWeight = if (p >= .5f) FontWeight.Medium else FontWeight.Light, maxLines = 1)
-        val buttonTop = (99.5f + (w.value * .0936f - 119.5f) * p).dp
-        IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort, modifier = Modifier.align(Alignment.TopEnd).padding(end = 48.dp).offset(y = buttonTop - 8.dp).size(40.dp)) {
+        fun collapse(): Float {
+            val swipe = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+            val photos = photoScroll.value.coerceIn(0f, 1f)
+            val albums = albumScroll.value.coerceIn(0f, 1f)
+            return (photos + (albums - photos) * swipe).coerceIn(0f, 1f)
+        }
+        Box(Modifier.fillMaxWidth().height(statusInset + 128.dp).graphicsLayer {
+            val p = collapse()
+            val expandedHeight = statusInset.toPx() + 128.dp.toPx()
+            val collapsedHeight = statusInset.toPx() + 32.dp.toPx()
+            scaleY = (expandedHeight + (collapsedHeight - expandedHeight) * p) / expandedHeight
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+        }.background(bg))
+
+        val collapsedLook by remember { derivedStateOf { collapse() >= 0.5f } }
+        val headingWeight = if (collapsedLook) FontWeight.Medium else FontWeight.Light
+        val inactiveColor = Color(0xFF777777)
+        val activeColor = if (collapsedLook) Color(0xFF168CF0) else textColor
+        fun headingModifier(isAlbums: Boolean): Modifier {
+            val expandedX = if (isAlbums) 142.dp else 29.2.dp
+            val collapsedX = if (isAlbums) w * .527f else w * .282f
+            return Modifier.offset {
+                val p = collapse()
+                val x = expandedX + (collapsedX - expandedX) * p
+                val expandedY = statusInset + 71.5.dp
+                val collapsedY = statusInset + (w * .0592f - 24.dp)
+                val y = expandedY + (collapsedY - expandedY) * p
+                IntOffset(x.roundToPx(), y.roundToPx())
+            }.graphicsLayer {
+                val p = collapse()
+                val endSize = w.value * .0578f
+                val scale = (32f + (endSize - 32f) * p) / 32f
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+            }
+        }
+        fun activeBand(isAlbums: Boolean): Modifier = Modifier.drawWithContent {
+            val swipe = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+            val contentScope = this
+            if (isAlbums) clipRect(left = size.width * (1f - swipe), right = size.width) { contentScope.drawContent() }
+            else clipRect(left = 0f, right = size.width * (1f - swipe)) { contentScope.drawContent() }
+        }
+        Text("Photos", modifier = headingModifier(false).clickable(onClick = onPhotos), color = inactiveColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
+        Text("Albums", modifier = headingModifier(true).clickable(onClick = onAlbums), color = inactiveColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
+        Text("Photos", modifier = headingModifier(false).then(activeBand(false)), color = activeColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
+        Text("Albums", modifier = headingModifier(true).then(activeBand(true)), color = activeColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
+
+        val buttonY = Modifier.offset {
+            val p = collapse()
+            val expanded = 75.5.dp
+            val collapsed = w * .0936f - 24.dp
+            IntOffset(0, (statusInset + expanded + (collapsed - expanded) * p - 8.dp).roundToPx())
+        }
+        IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort, modifier = Modifier.align(Alignment.TopEnd).padding(end = 48.dp).then(buttonY).size(40.dp)) {
             Icon(if (selectedTab == Page.PHOTOS) Icons.Outlined.GridView else Icons.Outlined.Sort, contentDescription = if (selectedTab == Page.PHOTOS) "Grid size" else "Sort albums", tint = textColor)
         }
-        IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp).offset(y = buttonTop - 8.dp).size(40.dp)) {
+        IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp).then(buttonY).size(40.dp)) {
             Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = textColor)
         }
     }
 }
 
 @Composable
-private fun SubPageHeader(title: String, showGrid: Boolean, textColor: Color, onBack: () -> Unit, onGrid: () -> Unit, onSettings: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(64.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SubPageHeader(title: String, showGrid: Boolean, showSettings: Boolean = true, textColor: Color, onBack: () -> Unit, onGrid: () -> Unit, onSettings: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = textColor) }
         Text(title, modifier = Modifier.weight(1f), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (showGrid) IconButton(onClick = onGrid) { Icon(Icons.Outlined.GridView, contentDescription = "Grid size", tint = textColor) }
-        IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = textColor) }
+        if (showSettings) IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = textColor) }
     }
 }
 
 @Composable
-private fun SelectionTopBar(count: Int, onClear: () -> Unit, onToggleAll: () -> Unit, bg: Color, textColor: Color, accent: Color) {
-    Row(Modifier.fillMaxWidth().height(64.dp).background(bg).padding(start = 10.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SelectionTopBar(count: Int, allSelected: Boolean, onClear: () -> Unit, onToggleAll: () -> Unit, bg: Color, textColor: Color, accent: Color) {
+    Row(Modifier.fillMaxWidth().background(bg).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(start = 10.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onToggleAll, modifier = Modifier.size(46.dp)) {
             Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(accent), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Check, contentDescription = "Select all", tint = Color.Black, modifier = Modifier.size(19.dp))
+                Icon(if (allSelected) Icons.Outlined.Check else Icons.Outlined.Remove, contentDescription = "Select all", tint = Color.Black, modifier = Modifier.size(19.dp))
             }
         }
         Text("$count selected", modifier = Modifier.weight(1f), textAlign = TextAlign.Center, color = textColor, fontSize = 19.sp, fontWeight = FontWeight.Medium)
@@ -650,19 +1039,22 @@ private fun SelectionTopBar(count: Int, onClear: () -> Unit, onToggleAll: () -> 
 }
 
 @Composable
-private fun SelectionActionBar(isBin: Boolean, isAlbumSelection: Boolean, renameEnabled: Boolean, textColor: Color, line: Color, onAction: (String) -> Unit) {
+private fun SelectionActionBar(isBin: Boolean, isAlbumSelection: Boolean, renameEnabled: Boolean, textColor: Color, line: Color, onTargetBounds: (String, Rect?) -> Unit, onAction: (String) -> Unit) {
     val items = when {
         isBin -> listOf("Restore" to Icons.Outlined.Restore, "Delete" to Icons.Outlined.Delete)
         isAlbumSelection -> listOf("Share" to Icons.Outlined.Share, "Delete" to Icons.Outlined.Delete, "Rename" to Icons.Outlined.Edit, "More" to Icons.Outlined.MoreVert)
         else -> listOf("Share" to Icons.Outlined.Share, "Move/Copy" to Icons.Outlined.Folder, "Create" to Icons.Outlined.GridView, "Delete" to Icons.Outlined.Delete, "More" to Icons.Outlined.MoreVert)
     }
     Box(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().height(72.dp).align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.background).border(width = 0.5.dp, color = line), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).height(72.dp).align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.background).border(width = 0.5.dp, color = line), verticalAlignment = Alignment.CenterVertically) {
             items.forEach { (label, icon) ->
                 val enabled = label != "Rename" || renameEnabled
-                Column(Modifier.weight(1f).fillMaxHeight().clickable(enabled = enabled) { onAction(label) }.padding(top = 8.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                DisposableEffect(label) { onDispose { onTargetBounds(label, null) } }
+                Column(Modifier.weight(1f).fillMaxHeight().clickable(enabled = enabled) { onAction(label) }.padding(top = 8.dp, bottom = 8.dp).onGloballyPositioned {
+                    if (label == "Delete" || label == "Restore") onTargetBounds(label, it.boundsInRoot())
+                }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Icon(icon, contentDescription = label, tint = if (enabled) textColor else textColor.copy(alpha = .35f), modifier = Modifier.size(24.dp))
-                    Text(label, color = if (enabled) textColor else textColor.copy(alpha = .35f), fontSize = 11.sp, maxLines = 1)
+                    Text(label, color = if (enabled) textColor else textColor.copy(alpha = .35f), fontSize = 13.sp, maxLines = 1)
                 }
             }
         }
@@ -670,64 +1062,124 @@ private fun SelectionActionBar(isBin: Boolean, isAlbumSelection: Boolean, rename
 }
 
 @Composable
-private fun PhotoGrid(photos: List<PhotoItem>, columns: Int, selected: Set<String>, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit) {
-    val groups = remember(photos, columns) { groupPhotos(photos, columns) }
+private fun PhotoGrid(photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit) {
+    var groups by remember { mutableStateOf(emptyList<PhotoGroup>()) }
+    LaunchedEffect(photos, columns) {
+        groups = withContext(Dispatchers.Default) { groupPhotos(photos, columns) }
+    }
     val state = rememberLazyGridState()
     val density = LocalDensity.current
     var pinchRaw by remember { mutableFloatStateOf(columns.toFloat()) }
-    LaunchedEffect(columns) { pinchRaw = columns.toFloat() }
-    LaunchedEffect(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) {
-        val offsetDp = if (state.firstVisibleItemIndex == 0) with(density) { state.firstVisibleItemScrollOffset.toDp().value } else 96f
-        onScroll((offsetDp / 96f).coerceIn(0f, 1f))
+    var pinching by remember { mutableStateOf(false) }
+    var pinchEndedAt by remember { mutableLongStateOf(0L) }
+    val currentColumns by rememberUpdatedState(columns)
+    LaunchedEffect(columns) { if (!pinching) pinchRaw = columns.toFloat() }
+    LaunchedEffect(state) {
+        androidx.compose.runtime.snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                val offsetDp = if (index == 0) with(density) { offset.toDp().value } else 96f
+                onScroll((offsetDp / 96f).coerceIn(0f, 1f))
+            }
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = state,
-        modifier = Modifier.fillMaxSize().pointerInput(columns) {
-            detectTransformGestures { _, _, zoom, _ ->
-                if (zoom != 1f) {
-                    pinchRaw = (pinchRaw - kotlin.math.ln(zoom) / kotlin.math.ln(1.22f)).coerceIn(3f, 8f)
-                    val snapped = pinchRaw.toInt().coerceIn(3, 8)
-                    if (snapped != columns) onZoomColumns(snapped)
+        userScrollEnabled = !pinching,
+        modifier = Modifier.fillMaxSize().pointerInput(selectionMode) {
+            // Must return BEFORE awaitEachGesture: an awaitEachGesture block that returns without
+            // suspending is re-run forever on the main thread (freeze, then ANR/crash).
+            if (selectionMode) return@pointerInput
+            awaitEachGesture {
+                var event = awaitPointerEvent(PointerEventPass.Initial)
+                var starts = event.changes.filter { it.pressed }
+                while (starts.size == 1) {
+                    event = awaitPointerEvent(PointerEventPass.Initial)
+                    starts = event.changes.filter { it.pressed }
+                }
+                if (starts.size != 2) return@awaitEachGesture
+                val startColumns = currentColumns
+                val idA = starts[0].id
+                val idB = starts[1].id
+                val a0 = starts[0].position
+                val b0 = starts[1].position
+                val startDistance = (a0 - b0).getDistance()
+                if (startDistance < with(density) { 60.dp.toPx() }) return@awaitEachGesture
+                var recognized = false
+                var ended = false
+                while (!ended) {
+                    event = awaitPointerEvent(PointerEventPass.Initial)
+                    val active = event.changes.filter { it.pressed }
+                    if (active.size != 2) { ended = true }
+                    else {
+                        val a = event.changes.firstOrNull { it.id == idA }
+                        val b = event.changes.firstOrNull { it.id == idB }
+                        if (a == null || b == null) ended = true
+                        else {
+                            val da = a.position - a0
+                            val db = b.position - b0
+                            val distance = (a.position - b.position).getDistance()
+                            val opposite = da.x * db.x + da.y * db.y < 0f
+                            val movedEnough = da.getDistance() >= with(density) { 8.dp.toPx() } && db.getDistance() >= with(density) { 8.dp.toPx() }
+                            if (!recognized && opposite && movedEnough && kotlin.math.abs(distance - startDistance) >= with(density) { 18.dp.toPx() }) {
+                                recognized = true
+                                pinching = true
+                            }
+                            if (recognized) {
+                                val raw = (startColumns + kotlin.math.ln(startDistance / distance.coerceAtLeast(1f)) / kotlin.math.ln(1.22f)).coerceIn(3f, 8f)
+                                pinchRaw = raw
+                                val snapped = raw.roundToInt().coerceIn(3, 8)
+                                if (snapped != currentColumns) onZoomColumns(snapped)
+                                event.changes.forEach { if (it.pressed) it.consume() }
+                            }
+                        }
+                    }
+                }
+                if (recognized) {
+                    pinching = false
+                    pinchEndedAt = System.currentTimeMillis()
+                    val snapped = pinchRaw.roundToInt().coerceIn(3, 8)
+                    if (snapped != currentColumns) onZoomColumns(snapped)
                 }
             }
         },
-        contentPadding = PaddingValues(bottom = bottomSpace),
+        contentPadding = PaddingValues(top = topSpacer, bottom = bottomSpace + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }, key = "top-spacer") { Spacer(Modifier.height(topSpacer)) }
         if (photos.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "empty", contentType = "empty") {
                 Text("Nothing here yet.", modifier = Modifier.fillMaxWidth().padding(top = 60.dp, bottom = 60.dp), color = muted, textAlign = TextAlign.Center)
             }
         } else groups.forEachIndexed { groupIndex, group ->
-            item(span = { GridItemSpan(maxLineSpan) }, key = "heading-$groupIndex-${group.title}") {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "heading-${group.title}", contentType = "heading") {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp).heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(group.title, modifier = Modifier.weight(1f), color = muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     if (selectionMode) {
-                        val allSelected = group.photos.all { it.id in selected }
+                        val allSelected = selected.size >= group.photos.size && group.photos.all { it.id in selected }
                         Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).border(1.5.dp, if (allSelected) accent else muted, RoundedCornerShape(5.dp)).background(if (allSelected) accent else Color.Transparent).clickable { onDate(group.photos) }, contentAlignment = Alignment.Center) {
                             if (allSelected) Icon(Icons.Outlined.Check, contentDescription = "Select date", tint = Color.Black, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
             }
-            items(group.photos, key = { it.id }) { item ->
-                PhotoTile(item, selected = item.id in selected, showCheckbox = selectionMode, accent = accent, onClick = { onTap(item) }, onLongClick = { onLong(item) })
+            items(group.photos, key = { it.id }, contentType = { "photo" }) { item ->
+                PhotoTile(item, selected = item.id in selected, showCheckbox = selectionMode, hidden = item.id in hiddenIds, accent = accent, onBounds = onTileBounds, onClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L) onTap(item) }, onLongClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L) onLong(item) })
             }
         }
     }
 }
 
 @Composable
-private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean, accent: Color, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean, hidden: Boolean, accent: Color, onBounds: (String, Rect?) -> Unit, onClick: () -> Unit, onLongClick: () -> Unit) {
     val scale by animateFloatAsState(if (selected) .86f else 1f, label = "tile-scale")
-    Box(Modifier.aspectRatio(1f).background(if (selected) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick, onLongClick = onLongClick), contentAlignment = Alignment.Center) {
-        AsyncImage(model = File(item.path), contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
-        if (showCheckbox) {
-            Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(RoundedCornerShape(5.dp)).border(2.dp, Color.White, RoundedCornerShape(5.dp)).background(if (selected) accent else Color.Transparent), contentAlignment = Alignment.Center) {
-                if (selected) Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(16.dp))
+    DisposableEffect(item.id) { onDispose { onBounds(item.id, null) } }
+    Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick, onLongClick = onLongClick).onGloballyPositioned { onBounds(item.id, it.boundsInRoot()) }, contentAlignment = Alignment.Center) {
+        if (!hidden) {
+            AsyncImage(model = File(item.path), contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
+            if (showCheckbox) {
+                Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(RoundedCornerShape(5.dp)).border(2.dp, Color.White, RoundedCornerShape(5.dp)).background(if (selected) accent else Color.Transparent), contentAlignment = Alignment.Center) {
+                    if (selected) Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(16.dp))
+                }
             }
         }
     }
@@ -737,12 +1189,15 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
 private fun AlbumListScreen(entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, inOtherScreen: Boolean, selected: Set<String>, selectedMode: Boolean, topSpacer: Dp, bg: Color, textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int, onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit, onTapSort: () -> Unit, onScroll: (Float) -> Unit) {
     val scrollState = rememberLazyListState()
     val density = LocalDensity.current
-    LaunchedEffect(scrollState.firstVisibleItemIndex, scrollState.firstVisibleItemScrollOffset) {
-        val offsetDp = if (scrollState.firstVisibleItemIndex == 0) with(density) { scrollState.firstVisibleItemScrollOffset.toDp().value } else 96f
-        onScroll((offsetDp / 96f).coerceIn(0f, 1f))
+    LaunchedEffect(scrollState) {
+        androidx.compose.runtime.snapshotFlow { scrollState.firstVisibleItemIndex to scrollState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                val offsetDp = if (index == 0) with(density) { offset.toDp().value } else 96f
+                onScroll((offsetDp / 96f).coerceIn(0f, 1f))
+            }
     }
-    val regular = entries.filterNot { it.other }
-    val other = entries.filter { it.other }
+    val regular = remember(entries) { entries.filterNot { it.other } }
+    val other = remember(entries) { entries.filter { it.other } }
     fun sortSection(source: List<AlbumEntry>): List<AlbumEntry> = when (sortId) {
         GalleryAlbumSortIds.ALPHABETICAL_ASCENDING -> source.sortedBy { it.name.lowercase(Locale.ROOT) }
         GalleryAlbumSortIds.ALPHABETICAL_DESCENDING -> source.sortedByDescending { it.name.lowercase(Locale.ROOT) }
@@ -753,29 +1208,35 @@ private fun AlbumListScreen(entries: List<AlbumEntry>, dockOrder: List<String>, 
         GalleryAlbumSortIds.MANUAL -> source.sortedBy { manualOrder.indexOf(it.path).let { index -> if (index < 0) Int.MAX_VALUE else index } }
         else -> source
     }
-    val dockEntries = if (inOtherScreen) emptyList() else {
-        val matching = dockOrder.mapNotNull { id -> if (id == GalleryAlbumIds.ALL_PHOTOS) null else regular.firstOrNull { it.id == id || (id == GalleryAlbumIds.CAMERA && it.id == GalleryAlbumIds.CAMERA) } }
-        (listOf(AlbumEntry(GalleryAlbumIds.ALL_PHOTOS, "All Photos", "__ALL__", entries.flatMap { it.photos })) + sortSection(matching).distinctBy { it.id })
+    val dockEntries = remember(entries, regular, dockOrder, manualOrder, sortId, inOtherScreen) {
+        if (inOtherScreen) emptyList<AlbumEntry>() else {
+            val matching = dockOrder.mapNotNull { id -> if (id == GalleryAlbumIds.ALL_PHOTOS) null else regular.firstOrNull { it.id == id || (id == GalleryAlbumIds.CAMERA && it.id == GalleryAlbumIds.CAMERA) } }
+            (listOf(AlbumEntry(GalleryAlbumIds.ALL_PHOTOS, "All Photos", "__ALL__", emptyList())) + (if (sortId == GalleryAlbumSortIds.MANUAL) matching else sortSection(matching)).distinctBy { it.id })
+        }
     }
-    val undocked = regular.filterNot { e -> dockEntries.any { it.path == e.path } }
-    val sortedMore = sortSection(undocked)
-    val shownOther = if (inOtherScreen) other else emptyList()
-    LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = if (selectedMode) 78.dp else 8.dp)) {
-        item(key = "album-spacer") { Spacer(Modifier.height(topSpacer)) }
+    val undocked = remember(regular, dockEntries) { regular.filterNot { e -> dockEntries.any { it.path == e.path } } }
+    val sortedMore = remember(undocked, manualOrder, sortId) { sortSection(undocked) }
+    val sortedOther = remember(other, manualOrder, sortId) { sortSection(other) }
+    val shownOther = if (inOtherScreen) sortedOther else emptyList()
+    LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else 8.dp)) {
         if (!inOtherScreen) {
-            item(key = "dock") { AlbumGrid(entries = dockEntries, selected = selected, selectedMode = selectedMode, textColor = textColor, muted = muted, accent = accent, onOpen = { onOpen(it, false) }, onLong = onLong) }
+            val allPhotos = remember(entries) { entries.flatMap { it.photos }.sortedByDescending { it.dateTakenMillis } }
+            val dockWithAll = remember(dockEntries, allPhotos) { dockEntries.map { if (it.id == GalleryAlbumIds.ALL_PHOTOS) it.copy(photos = allPhotos) else it } }
+            item(key = "dock") { AlbumGrid(entries = dockWithAll, selected = selected, selectedMode = selectedMode, textColor = textColor, muted = muted, accent = accent, onOpen = { onOpen(it, false) }, onLong = onLong) }
             item(key = "more-title") { Text("More Albums", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 2.dp)) }
             item(key = "more-grid") {
-                val rows = sortedMore.chunked(3).map { it.toMutableList() }
+                val otherEntry = remember(sortedOther) { AlbumEntry("__OTHER__", "Other Albums", "__OTHER__", sortedOther.flatMap { it.photos }.sortedByDescending { it.dateTakenMillis }, true, sortedOther.take(4), sortedOther.size) }
+                val rows = remember(sortedMore, otherEntry) { (sortedMore + otherEntry).chunked(3) }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     rows.forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEach { entry -> Box(Modifier.weight(1f)) { AlbumTile(entry, entry.path in selected, selectedMode, textColor, muted, accent, { onOpen(entry, false) }, { onLong(entry) }) } }
+                            row.forEach { entry -> Box(Modifier.weight(1f)) {
+                                if (entry.id == "__OTHER__") AlbumTile(entry, false, false, textColor, muted, accent, onClick = onOpenOther, onLong = {})
+                                else AlbumTile(entry, entry.path in selected, selectedMode, textColor, muted, accent, { onOpen(entry, false) }, { onLong(entry) })
+                            } }
                             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
-                    val otherCount = other.sumOf { it.photos.size }
-                    AlbumTile(AlbumEntry("__OTHER__", "Other Albums", "__OTHER__", other.flatMap { it.photos }, true), false, false, textColor, muted, accent, onClick = onOpenOther, onLong = {})
                 }
             }
             item(key = "bin-row") {
@@ -817,22 +1278,36 @@ private fun AlbumGrid(entries: List<AlbumEntry>, selected: Set<String>, selected
 private fun AlbumTile(entry: AlbumEntry, selected: Boolean, showCheckbox: Boolean, textColor: Color, muted: Color, accent: Color, onClick: () -> Unit, onLong: () -> Unit) {
     Column(Modifier.padding(bottom = 8.dp).combinedClickable(onClick = onClick, onLongClick = onLong)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1A1A)), contentAlignment = Alignment.Center) {
-            val cover = entry.photos.firstOrNull()
-            if (cover != null) AsyncImage(model = File(cover.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            else Icon(Icons.Outlined.Folder, null, tint = muted, modifier = Modifier.size(38.dp))
+            if (entry.id == "__OTHER__") {
+                val mosaic = entry.mosaicAlbums.map { it.photos.firstOrNull() }
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    repeat(2) { row -> Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        repeat(2) { col ->
+                            val cover = mosaic.getOrNull(row * 2 + col)
+                            Box(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                if (cover != null) AsyncImage(model = File(cover.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    } }
+                }
+            } else {
+                val cover = entry.photos.firstOrNull()
+                if (cover != null) AsyncImage(model = File(cover.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Icon(Icons.Outlined.Folder, null, tint = muted, modifier = Modifier.size(38.dp))
+            }
             if (selected) Box(Modifier.fillMaxSize().border(3.dp, accent, RoundedCornerShape(14.dp)))
             if (showCheckbox) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(RoundedCornerShape(5.dp)).border(2.dp, Color.White, RoundedCornerShape(5.dp)).background(if (selected) accent else Color.Transparent), contentAlignment = Alignment.Center) {
                 if (selected) Icon(Icons.Outlined.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp))
             }
         }
         Text(entry.name, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-        Text("${entry.photos.size} items", color = muted, fontSize = 12.sp, maxLines = 1)
+        Text(if (entry.id == "__OTHER__") "${entry.mosaicAlbumCount} albums · ${entry.photos.size} items" else "${entry.photos.size} items", color = muted, fontSize = 12.sp, maxLines = 1)
     }
 }
 
 @Composable
-private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 64.dp, bottom = 24.dp)) {
+private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = topInset, bottom = 24.dp)) {
         SettingsSection("Appearance", accent)
         SettingsRow("Theme", textColor, muted) {
             listOf(GalleryTheme.DARK to "Dark", GalleryTheme.LIGHT to "Light", GalleryTheme.SYSTEM to "System").forEach { (theme, label) -> ChoiceChip(label, prefs.theme == theme, accent) { onTheme(theme) } }
@@ -844,7 +1319,7 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
         Divider(color = line)
         SettingsSection("Library", accent)
         Row(Modifier.fillMaxWidth().clickable(onClick = onSkipped).padding(horizontal = 16.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text("Skipped folders", color = textColor); Text("Photos only. Hidden folders and folders with a .nomedia file are ignored.", color = muted, fontSize = 13.sp) }
+            Column(Modifier.weight(1f)) { Text("Skipped folders", color = textColor); Text("Photos only. Hidden folders (name starts with “.”) and folders with a .nomedia file are ignored.", color = muted, fontSize = 13.sp) }
             Text("›", color = muted, fontSize = 24.sp)
         }
         Divider(color = line)
@@ -877,54 +1352,211 @@ private fun SheetRow(label: String, checked: Boolean = false, accent: Color = Ma
 }
 
 @Composable
-private fun ViewerScreen(photos: List<PhotoItem>, index: Int, showInfo: Boolean, zoom: Float, onBack: () -> Unit, onIndex: (Int) -> Unit, onZoom: (Float) -> Unit, onInfo: () -> Unit, onDelete: () -> Unit, onMore: () -> Unit, onShare: () -> Unit, bg: Color) {
+private fun ViewerScreen(
+    photos: List<PhotoItem>, index: Int, showInfo: Boolean, zoom: Float, hidden: Boolean,
+    onBack: () -> Unit, onIndex: (Int) -> Unit, onZoom: (Float) -> Unit,
+    onInfo: () -> Unit, onDelete: () -> Unit, onPhotoBounds: (Rect?) -> Unit, onDeleteTargetBounds: (Rect?) -> Unit, onMore: () -> Unit,
+    onShare: () -> Unit, onEdit: () -> Unit, bg: Color,
+) {
     val item = photos.getOrNull(index) ?: return
-    var dragAmount by remember { mutableFloatStateOf(0f) }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AsyncImage(
+    DisposableEffect(item.id) { onDispose { onPhotoBounds(null); onDeleteTargetBounds(null) } }
+    var imageMetadata by remember(item.id) { mutableStateOf<ImageMetadata?>(null) }
+    LaunchedEffect(item.id) {
+        imageMetadata = withContext(Dispatchers.IO) { loadImageMetadata(item.path) }
+    }
+    var dragAmount by remember(item.id) { mutableFloatStateOf(0f) }
+    var barsVisible by remember(item.id) { mutableStateOf(true) }
+    var pan by remember(item.id) { mutableStateOf(Offset.Zero) }
+    val stripState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val gestureScope = rememberCoroutineScope()
+    val currentZoom = rememberUpdatedState(zoom)
+    LaunchedEffect(index) { stripState.animateScrollToItem(index) }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val viewportWidth = maxWidth
+        val viewportHeight = maxHeight
+        val viewportWidthPx = with(LocalDensity.current) { viewportWidth.toPx() }
+        val viewportHeightPx = with(LocalDensity.current) { viewportHeight.toPx() }
+        val imageAspect = if (item.width > 0 && item.height > 0) item.width.toFloat() / item.height.toFloat() else viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
+        val viewportAspect = viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
+        val fittedWidthPx = if (imageAspect >= viewportAspect) viewportWidthPx else viewportHeightPx * imageAspect
+        val fittedHeightPx = if (imageAspect >= viewportAspect) viewportWidthPx / imageAspect else viewportHeightPx
+        val itemSidePadding = ((viewportWidth - 52.dp) / 2).coerceAtLeast(0.dp)
+        if (!hidden) AsyncImage(
             model = File(item.path), contentDescription = item.displayName, contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom }
-                .pointerInput(index) { detectHorizontalDragGestures(onHorizontalDrag = { _, amount -> dragAmount += amount }, onDragEnd = { if (dragAmount > 60) onIndex((index - 1).coerceAtLeast(0)) else if (dragAmount < -60) onIndex((index + 1).coerceAtMost(photos.lastIndex)); dragAmount = 0f }) }
-                .pointerInput(index) { detectTapGestures(onDoubleTap = { onZoom(if (zoom > 1f) 1f else 2.2f) }) },
-        )
-        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(top = 24.dp, start = 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, null, tint = Color.White) }
-            Column(Modifier.weight(1f)) {
-                Text(DateFormat.getDateInstance(DateFormat.LONG).format(Date(item.dateTakenMillis)), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                Text(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.dateTakenMillis)), color = Color.LightGray, fontSize = 14.sp)
-            }
-            IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, "Info", tint = Color.White) }
-        }
-        if (showInfo) Card(Modifier.align(Alignment.Center).fillMaxWidth(.78f), colors = CardDefaults.cardColors(containerColor = Color(0xF2333333)), shape = RoundedCornerShape(22.dp)) {
-            Column(Modifier.padding(20.dp)) {
-                InfoRow("Name", item.displayName)
-                InfoRow("Time", DateFormat.getDateTimeInstance().format(Date(item.dateTakenMillis)))
-                InfoRow("Size", "${"%.1f".format(Locale.ROOT, item.sizeBytes / 1048576.0)} MB · ${item.width} × ${item.height}")
-                InfoRow("Path", item.path)
-            }
-        }
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC000000)).padding(bottom = 18.dp)) {
-            androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                items(photos.size) { ix ->
-                    AsyncImage(model = File(photos[ix].path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.padding(horizontal = 1.dp).size(if (ix == index) 38.dp else 26.dp).clip(RoundedCornerShape(3.dp)).clickable { onIndex(ix) })
+            modifier = Modifier.fillMaxSize()
+                .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
+                .onGloballyPositioned { coordinates ->
+                    val visualBounds = coordinates.boundsInRoot()
+                    val width = fittedWidthPx * zoom
+                    val height = fittedHeightPx * zoom
+                    onPhotoBounds(Rect(visualBounds.center.x - width / 2f, visualBounds.center.y - height / 2f, visualBounds.center.x + width / 2f, visualBounds.center.y + height / 2f))
                 }
+                .pointerInput(item.id, viewportWidth, viewportHeight) {
+                    while (true) {
+                        detectTransformGestures { centroid, delta, gestureZoom, _ ->
+                            val current = currentZoom.value
+                            if (gestureZoom != 1f || current > 1f) {
+                                val next = (current * gestureZoom).coerceIn(1f, 5f)
+                                if (next <= 1f) {
+                                    onZoom(1f)
+                                    pan = Offset.Zero
+                                } else {
+                                    val c = Offset(centroid.x - size.width / 2f, centroid.y - size.height / 2f)
+                                    val ratio = next / current.coerceAtLeast(1f)
+                                    val anchored = Offset(c.x - ratio * (c.x - pan.x) + delta.x, c.y - ratio * (c.y - pan.y) + delta.y)
+                                    val maxX = ((fittedWidthPx * next - size.width) / 2f).coerceAtLeast(0f)
+                                    val maxY = ((fittedHeightPx * next - size.height) / 2f).coerceAtLeast(0f)
+                                    pan = Offset(anchored.x.coerceIn(-maxX, maxX), anchored.y.coerceIn(-maxY, maxY))
+                                    onZoom(next)
+                                }
+                            }
+                        }
+                        if (currentZoom.value <= 1.02f) { onZoom(1f); pan = Offset.Zero }
+                    }
+                }
+                .pointerInput(item.id, zoom <= 1.01f) {
+                    if (zoom > 1.01f) return@pointerInput
+                    detectHorizontalDragGestures(onHorizontalDrag = { _, amount -> if (currentZoom.value <= 1.01f) dragAmount += amount }, onDragEnd = {
+                        if (currentZoom.value <= 1.01f) {
+                            if (dragAmount > 60f) onIndex((index - 1).coerceAtLeast(0))
+                            else if (dragAmount < -60f) onIndex((index + 1).coerceAtMost(photos.lastIndex))
+                        }
+                        dragAmount = 0f
+                    })
+                }
+                .pointerInput(item.id, showInfo) {
+                    detectTapGestures(
+                        onTap = { if (showInfo) onInfo() else barsVisible = !barsVisible },
+                        onDoubleTap = { tap ->
+                            val current = currentZoom.value
+                            val startPan = pan
+                            val start = Offset(tap.x - viewportWidthPx / 2f, tap.y - viewportHeightPx / 2f)
+                            val targetScale = if (current > 1f) 1f else 2.2f
+                            val targetOffset = if (targetScale == 1f) Offset.Zero else {
+                                val ratio = targetScale / current.coerceAtLeast(1f)
+                                val raw = Offset(start.x - ratio * (start.x - pan.x), start.y - ratio * (start.y - pan.y))
+                                val maxX = ((fittedWidthPx * targetScale - viewportWidthPx) / 2f).coerceAtLeast(0f)
+                                val maxY = ((fittedHeightPx * targetScale - viewportHeightPx) / 2f).coerceAtLeast(0f)
+                                Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+                            }
+                            gestureScope.launch {
+                                androidx.compose.animation.core.animate(0f, 1f, animationSpec = tween(250)) { fraction, _ ->
+                                    onZoom(current + (targetScale - current) * fraction)
+                                    pan = Offset(startPan.x + (targetOffset.x - startPan.x) * fraction, startPan.y + (targetOffset.y - startPan.y) * fraction)
+                                }
+                            }
+                        },
+                    )
+                },
+        )
+        AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.TopCenter)) {
+            Row(Modifier.fillMaxWidth().background(Color.Black).windowInsetsPadding(WindowInsets.statusBars).padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    val localDate = Instant.ofEpochMilli(item.dateTakenMillis).atZone(ZoneId.systemDefault()).toLocalDateTime()
+                    Text(localDate.format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault())), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    Text(localDate.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())), color = Color(0xFF9A9A9A), fontSize = 14.sp)
+                }
+                IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, "Info", tint = Color.White) }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                ViewerAction("Share", Icons.Outlined.Share, onShare)
-                ViewerAction("Info", Icons.Outlined.Info, onInfo)
-                ViewerAction("Delete", Icons.Outlined.Delete, onDelete)
-                ViewerAction("More", Icons.Outlined.MoreVert, onMore)
+        }
+        if (showInfo) Card(
+            Modifier.align(Alignment.TopCenter).padding(top = 86.dp).fillMaxWidth(.756f),
+            colors = CardDefaults.cardColors(containerColor = Color(0xF7333333)), shape = RoundedCornerShape(22.dp),
+        ) {
+            Column(Modifier.clickable(onClick = onInfo).padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 10.dp)) {
+                InfoRow("Name", item.displayName)
+                InfoRow("Time", DateTimeFormatter.ofPattern("dd/MM/yyyy, HH:mm:ss", Locale.getDefault()).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(item.dateTakenMillis)))
+                InfoRow("Size", "${"%.1f".format(Locale.ROOT, item.sizeBytes / 1048576.0)}MB · ${item.width} × ${item.height}")
+                Text("Parameters", color = Color(0xFFA8A8A8), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .07f)).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text("35-mm-equivalent focal length", color = Color.LightGray, fontSize = 13.sp)
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(60.dp)) {
+                        val curves = imageMetadata?.histogram
+                        val curveColors = listOf(Color(0xFF5B4CFF), Color(0xFF46D35A), Color(0xFFFF4D4D), Color.White)
+                        curves?.forEachIndexed { channel, values ->
+                            if (values.isNotEmpty()) {
+                                val peak = values.maxOrNull()?.coerceAtLeast(1) ?: 1
+                                val path = androidx.compose.ui.graphics.Path().apply { moveTo(0f, size.height) }
+                                values.forEachIndexed { i, count ->
+                                    val x = size.width * i / (values.size - 1).coerceAtLeast(1)
+                                    val y = size.height * (1f - .84f * count / peak)
+                                    path.lineTo(x, y)
+                                }
+                                path.lineTo(size.width, size.height); path.close()
+                                drawPath(path, curveColors[channel].copy(alpha = .85f))
+                            }
+                        }
+                    }
+                    Text(imageMetadata?.focalLength ?: "0.00 mm", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                }
+                Text("Path", color = Color(0xFFA8A8A8), fontSize = 14.sp, modifier = Modifier.padding(top = 9.dp))
+                val root = Environment.getExternalStorageDirectory().absolutePath
+                val displayPath = "Phone storage/" + item.path.removePrefix(root).trimStart('/')
+                Text(displayPath, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.BottomCenter)) {
+            Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 6.dp)) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    state = stripState, modifier = Modifier.fillMaxWidth().height(48.dp),
+                    contentPadding = PaddingValues(horizontal = itemSidePadding),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(photos.size, key = { photos[it].id }) { ix ->
+                        if (ix == index) Spacer(Modifier.width(13.dp))
+                        AsyncImage(model = File(photos[ix].path), contentDescription = null, contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(width = 26.dp, height = 42.dp).clip(RoundedCornerShape(3.dp)).clickable { onIndex(ix) })
+                        if (ix == index) Spacer(Modifier.width(13.dp))
+                    }
+                }
+                Row(Modifier.fillMaxWidth().height(60.dp).padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    ViewerAction("Share", Icons.Outlined.Share, onShare)
+                    ViewerAction("Edit", Icons.Outlined.Edit, onEdit)
+                    ViewerAction("Delete", Icons.Outlined.Delete, onDelete, onBounds = onDeleteTargetBounds)
+                    ViewerAction("More", Icons.Outlined.MoreVert, onMore)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ViewerAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun ViewerAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit, onBounds: (Rect?) -> Unit = {}) {
+    DisposableEffect(label) { onDispose { if (label == "Delete") onBounds(null) } }
+    Column(Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp).onGloballyPositioned {
+        if (label == "Delete") onBounds(it.boundsInRoot())
+    }, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, label, tint = Color.White, modifier = Modifier.size(25.dp))
-        Text(label, color = Color.White, fontSize = 12.sp)
+        Text(label, color = Color.White, fontSize = 13.sp)
     }
+}
+
+private data class ImageMetadata(val focalLength: String, val histogram: List<IntArray>)
+
+private fun loadImageMetadata(path: String): ImageMetadata {
+    val focal = runCatching {
+        val millimeters = ExifInterface(path).getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
+        if (millimeters > 0) "${"%.2f".format(Locale.ROOT, millimeters.toFloat())} mm" else "0.00 mm"
+    }.getOrDefault("0.00 mm")
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    val maxDimension = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+    val sampleSize = (maxDimension / 128).coerceAtLeast(1)
+    val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+        ?: return ImageMetadata(focal, emptyList())
+    return try {
+        val bins = List(4) { IntArray(32) }
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        pixels.forEach { pixel ->
+            val channels = intArrayOf(android.graphics.Color.blue(pixel), android.graphics.Color.green(pixel), android.graphics.Color.red(pixel))
+            channels.forEachIndexed { index, value -> bins[index][value * 32 / 256]++ }
+            val luminance = (android.graphics.Color.red(pixel) * .299f + android.graphics.Color.green(pixel) * .587f + android.graphics.Color.blue(pixel) * .114f).toInt().coerceIn(0,255)
+            bins[3][luminance * 32 / 256]++
+        }
+        ImageMetadata(focal, bins)
+    } finally { bitmap.recycle() }
 }
 
 @Composable
@@ -983,6 +1615,15 @@ private fun setWallpaper(context: android.content.Context, item: PhotoItem?) {
     }.onFailure { Toast.makeText(context, it.message ?: "Wallpaper options unavailable", Toast.LENGTH_SHORT).show() }
 }
 
+private fun editPhoto(context: android.content.Context, item: PhotoItem?) {
+    if (item == null) return
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(item.path))
+        val intent = Intent(Intent.ACTION_EDIT).apply { setDataAndType(uri, "image/*"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        context.startActivity(Intent.createChooser(intent, "Edit photo"))
+    }.onFailure { Toast.makeText(context, "No photo editor is available", Toast.LENGTH_SHORT).show() }
+}
+
 private fun openLens(context: android.content.Context, item: PhotoItem?, toast: (String) -> Unit) {
     if (item == null) return
     runCatching {
@@ -998,6 +1639,6 @@ private fun moveSelected(repository: GalleryRepository, ids: Set<String>, visibl
     scope.launch {
         runCatching { repository.moveOrCopyPhotos(photos, destination.path, copy) }
             .onSuccess { clear(); refresh(); toast(if (copy) "Copied to ${destination.name}" else "Moved to ${destination.name}") }
-            .onFailure { toast(it.message ?: "Could not move photos") }
+            .onFailure { if (it is CancellationException) throw it; toast(it.message ?: "Could not move photos") }
     }
 }

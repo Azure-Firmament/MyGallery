@@ -1218,10 +1218,10 @@ private fun AlbumListScreen(entries: List<AlbumEntry>, dockOrder: List<String>, 
     val sortedMore = remember(undocked, manualOrder, sortId) { sortSection(undocked) }
     val sortedOther = remember(other, manualOrder, sortId) { sortSection(other) }
     val shownOther = if (inOtherScreen) sortedOther else emptyList()
+    val allPhotos = remember(entries) { entries.flatMap { it.photos }.sortedByDescending { it.dateTakenMillis } }
+    val dockWithAll = remember(dockEntries, allPhotos) { dockEntries.map { if (it.id == GalleryAlbumIds.ALL_PHOTOS) it.copy(photos = allPhotos) else it } }
     LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else 8.dp)) {
         if (!inOtherScreen) {
-            val allPhotos = remember(entries) { entries.flatMap { it.photos }.sortedByDescending { it.dateTakenMillis } }
-            val dockWithAll = remember(dockEntries, allPhotos) { dockEntries.map { if (it.id == GalleryAlbumIds.ALL_PHOTOS) it.copy(photos = allPhotos) else it } }
             item(key = "dock") { AlbumGrid(entries = dockWithAll, selected = selected, selectedMode = selectedMode, textColor = textColor, muted = muted, accent = accent, onOpen = { onOpen(it, false) }, onLong = onLong) }
             item(key = "more-title") { Text("More Albums", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 2.dp)) }
             item(key = "more-grid") {

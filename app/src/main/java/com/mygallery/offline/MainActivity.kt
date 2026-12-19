@@ -187,6 +187,13 @@ private class GlideSelection {
     var anchor = -1
     var base: Set<String> = emptySet()
     val applied = HashSet<String>()
+    var hitId = ""
+    var startRect = Rect.Zero
+    var startPointer = Offset.Zero
+    var startMs = 0L
+    var ready = false
+    var moved = false
+    var shift = Offset.Zero
 }
 private data class AlbumEntry(val id: String, val name: String, val path: String, val photos: List<PhotoItem>, val other: Boolean = false, val mosaicAlbums: List<AlbumEntry> = emptyList(), val mosaicAlbumCount: Int = 0)
 
@@ -634,7 +641,7 @@ private fun GalleryApp() {
                                 hiddenIds = hiddenPhotoIds,
                                 onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
                                 selectionMode = selectedPhotos.isNotEmpty(),
-                                topSpacer = statusInset + 128.dp,
+                                topSpacer = if (selectionMode) statusInset + 64.dp else statusInset + 128.dp,
                                 bottomSpace = if (selectionMode) 78.dp else 16.dp,
                                 muted = muted, textColor = textColor, accent = accent, line = line,
                                 onTap = { item ->
@@ -659,7 +666,7 @@ private fun GalleryApp() {
                                 inOtherScreen = false,
                                 selected = selectedAlbums,
                                 selectedMode = selectedAlbums.isNotEmpty(),
-                                topSpacer = statusInset + 128.dp,
+                                topSpacer = if (selectionMode) statusInset + 64.dp else statusInset + 128.dp,
                                 bg = bg, textColor = textColor, muted = muted, accent = accent, line = line,
                                 binCount = binPhotos.size,
                                 onOpen = { entry, fromOther ->
@@ -1212,7 +1219,18 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
     }
     fun updateGlide() {
         if (glide.anchor < 0) return
-        val p = dragPointer
+        if (!glide.ready) {
+            // entering selection mode changes the top bar height and moves the tiles; remember by how much
+            if (System.currentTimeMillis() - glide.startMs < 120L) return
+            val now = tileRects[glide.hitId]
+            glide.shift = if (now != null) now.topLeft - glide.startRect.topLeft else Offset.Zero
+            glide.ready = true
+        }
+        if (!glide.moved) {
+            if ((dragPointer - glide.startPointer).getDistance() < with(density) { 8.dp.toPx() }) return
+            glide.moved = true
+        }
+        val p = dragPointer + glide.shift
         var target = -1
         var bestD = Float.MAX_VALUE
         for ((id, r) in tileRects) {
@@ -1242,7 +1260,7 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
                 y > gridRect.bottom - edge -> (y - (gridRect.bottom - edge)) / edge * 22f
                 else -> 0f
             }
-            if (speed != 0f) state.scrollBy(speed)
+            if (speed != 0f && glide.ready && glide.moved) state.scrollBy(speed)
             updateGlide()
             delay(16)
         }
@@ -1293,6 +1311,13 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
                 glide.anchor = indexNow[hitId] ?: -1
                 glide.base = HashSet(selectedNow)
                 glide.applied.clear()
+                glide.hitId = hitId
+                glide.startRect = tileRects[hitId] ?: Rect.Zero
+                glide.startPointer = rootDown
+                glide.startMs = System.currentTimeMillis()
+                glide.ready = false
+                glide.moved = false
+                glide.shift = Offset.Zero
                 dragPointer = rootDown
                 dragSelecting = true
                 do {
@@ -1531,9 +1556,9 @@ private fun AlbumsBoard(
     val dp = density.density
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val labelPx = remember(density.density, density.fontScale) {
-        val nameH = measurer.measure("Mg", androidx.compose.ui.text.TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium)).size.height
-        val countH = measurer.measure("Mg", androidx.compose.ui.text.TextStyle(fontSize = 12.sp)).size.height
-        nameH + countH + 12f * dp
+        val nameH = measurer.measure("Mg", androidx.compose.ui.text.TextStyle(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium)).size.height
+        val countH = measurer.measure("Mg", androidx.compose.ui.text.TextStyle(fontSize = 12.sp, lineHeight = 15.sp)).size.height
+        nameH + countH + 14f * dp
     }
     var boardOrigin by remember { mutableStateOf(Offset.Zero) }
     var fingerRoot by remember { mutableStateOf(Offset.Zero) }
@@ -1856,8 +1881,8 @@ private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Bo
                 if (selected) Icon(Icons.Outlined.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp))
             }
         }
-        Text(entry.name, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-        Text(if (entry.id == "__OTHER__") "${entry.mosaicAlbumCount} albums · ${entry.photos.size} items" else "${entry.photos.size} items", color = muted, fontSize = 12.sp, maxLines = 1)
+        Text(entry.name, color = textColor, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        Text(if (entry.id == "__OTHER__") "${entry.mosaicAlbumCount} albums · ${entry.photos.size} items" else "${entry.photos.size} items", color = muted, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1)
     }
 }
 
@@ -1937,7 +1962,7 @@ private fun ViewerScreen(
         }
     }
     var pan by remember(item.id) { mutableStateOf(Offset.Zero) }
-    val stripState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val stripState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = index)
     val gestureScope = rememberCoroutineScope()
     val currentZoom = rememberUpdatedState(zoom)
     val stripFling = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(stripState)
@@ -1948,12 +1973,6 @@ private fun ViewerScreen(
         val info = stripState.layoutInfo
         val center = info.viewportSize.width / 2
         return info.visibleItemsInfo.minByOrNull { kotlin.math.abs(it.offset + it.size / 2 - center) }?.index ?: stripIndexNow
-    }
-    LaunchedEffect(index) {
-        if (!stripState.isScrollInProgress || stripCenterIndex() != index) {
-            stripProgrammatic = true
-            try { stripState.animateScrollToItem(index) } finally { stripProgrammatic = false }
-        }
     }
     LaunchedEffect(stripState) {
         androidx.compose.runtime.snapshotFlow { if (stripState.isScrollInProgress && !stripProgrammatic) stripCenterIndex() else -1 }
@@ -2010,7 +2029,8 @@ private fun ViewerScreen(
                                     } else {
                                         val c = Offset(centroid.x - size.width / 2f, centroid.y - size.height / 2f)
                                         val ratio = next / current.coerceAtLeast(1f)
-                                        val anchored = Offset(c.x - ratio * (c.x - pan.x) + panChange.x, c.y - ratio * (c.y - pan.y) + panChange.y)
+                                        val pc = panChange * (1f + .3f * (current - 1f)).coerceIn(1f, 2f)
+                                        val anchored = Offset(c.x - ratio * (c.x - pan.x) + pc.x, c.y - ratio * (c.y - pan.y) + pc.y)
                                         val maxX = ((fittedWidthPx * next - size.width) / 2f).coerceAtLeast(0f)
                                         val maxY = ((fittedHeightPx * next - size.height) / 2f).coerceAtLeast(0f)
                                         pan = Offset(anchored.x.coerceIn(-maxX, maxX), anchored.y.coerceIn(-maxY, maxY))
@@ -2035,8 +2055,8 @@ private fun ViewerScreen(
                                     ax.updateBounds(-maxX, maxX)
                                     val ay = androidx.compose.animation.core.Animatable(pan.y)
                                     ay.updateBounds(-maxY, maxY)
-                                    launch { ax.animateDecay(v.x, decay) { pan = Offset(value, pan.y) } }
-                                    ay.animateDecay(v.y, decay) { pan = Offset(pan.x, value) }
+                                    launch { ax.animateDecay(v.x * (1f + .3f * (endZoom - 1f)).coerceIn(1f, 2f), decay) { pan = Offset(value, pan.y) } }
+                                    ay.animateDecay(v.y * (1f + .3f * (endZoom - 1f)).coerceIn(1f, 2f), decay) { pan = Offset(pan.x, value) }
                                 }
                             }
                         }
@@ -2139,9 +2159,18 @@ private fun ViewerScreen(
         }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.BottomCenter)) {
             Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 6.dp)) {
+                // the strip is centred on the current photo every time it appears and whenever the photo changes without the strip being touched
+                LaunchedEffect(Unit) { stripState.scrollToItem(index) }
+                LaunchedEffect(index) {
+                    if (!stripState.isScrollInProgress || stripCenterIndex() != index) {
+                        stripProgrammatic = true
+                        try { stripState.animateScrollToItem(index) } finally { stripProgrammatic = false }
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp)) {
                 androidx.compose.foundation.lazy.LazyRow(
-                    state = stripState, modifier = Modifier.fillMaxWidth().height(48.dp), flingBehavior = stripFling,
-                    contentPadding = PaddingValues(horizontal = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp / 2 - 13.dp),
+                    state = stripState, modifier = Modifier.fillMaxSize(), flingBehavior = stripFling,
+                    contentPadding = PaddingValues(horizontal = (maxWidth - 26.dp) / 2),
                     horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
                     items(photos.size, key = { photos[it].id }) { ix ->
@@ -2151,6 +2180,7 @@ private fun ViewerScreen(
                                 .then(if (ix == index) Modifier.border(2.dp, Color.White, RoundedCornerShape(3.dp)) else Modifier.graphicsLayer { alpha = .7f })
                                 .clickable { onIndex(ix) })
                     }
+                }
                 }
                 Row(Modifier.fillMaxWidth().height(60.dp).padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     if (item.isTrashed) {

@@ -39,6 +39,10 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateCentroidSize
@@ -221,6 +225,7 @@ private fun GalleryApp() {
     var binPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var skipped by remember { mutableStateOf<List<com.mygallery.offline.data.SkippedFolder>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var scannedOnce by remember { mutableStateOf(false) }
     var storageError by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableStateOf(Page.PHOTOS) }
     val rootPagerState = rememberPagerState(initialPage = if (page == Page.ALBUMS) 1 else 0, pageCount = { 2 })
@@ -340,6 +345,13 @@ private fun GalleryApp() {
         splash = false
         BinPurgeWorker.schedule(context)
     }
+    LaunchedEffect(Unit) {
+        // show the previous scan straight away; the real scan below replaces it silently
+        if (photos.isEmpty()) {
+            val cached = repository.cachedPhotos()
+            if (photos.isEmpty() && cached.isNotEmpty()) photos = cached
+        }
+    }
     LaunchedEffect(resumeTick, refreshTick, permissionRefresh) {
         if (repository.storageAccess() != com.mygallery.offline.data.StorageAccess.NONE) {
             loading = true
@@ -347,10 +359,8 @@ private fun GalleryApp() {
             try {
                 val newPhotos = repository.scanPhotos()
                 val newBin = repository.scanBin()
-                val newSkipped = repository.scanSkippedFolders()
                 if (newPhotos != photos) photos = newPhotos
                 if (newBin != binPhotos) binPhotos = newBin
-                if (newSkipped != skipped) skipped = newSkipped
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SecurityException) {
@@ -362,6 +372,7 @@ private fun GalleryApp() {
                 storageError = "Couldn’t load photos. Try again."
             } finally {
                 loading = false
+                scannedOnce = true
             }
         }
     }
@@ -446,7 +457,7 @@ private fun GalleryApp() {
             android.util.Log.w("GalleryAnimation", "No target bounds for $kind; continuing without animation")
             return
         }
-        val jobs = buildList {
+        val rawJobs = buildList {
             items.take(8).forEachIndexed { index, item ->
                 val start = if (fromViewer) viewerPhotoBounds else measuredTileBounds[item.id]
                 android.util.Log.d("GalleryAnimation", "prepare kind=$kind photo=${item.id} start=$start target=$targetRect")
@@ -472,6 +483,14 @@ private fun GalleryApp() {
                 }
             }
         }
+        val density = context.resources.displayMetrics.density
+        val jobs = if (kind != GalleryAnimationKind.RESTORE && rawJobs.size >= 2) {
+            // several photos: gather into one pile first, then throw the pile away
+            val centers = rawJobs.map { it.start.center }
+            val pile = Offset(centers.map { it.x }.average().toFloat(), centers.map { it.y }.average().toFloat())
+            val pileSize = (rawJobs.map { it.start.width }.average().toFloat() * .95f).coerceIn(64f * density, 150f * density)
+            rawJobs.mapIndexed { i, a -> a.copy(staggerMs = 0, gather = pile, pileSize = pileSize, gatherMs = 340, throwDelayMs = i * 45, groupIndex = i) }
+        } else rawJobs
         if (jobs.isEmpty()) {
             android.util.Log.w("GalleryAnimation", "No drawable jobs for $kind; continuing without animation")
             return
@@ -527,8 +546,8 @@ private fun GalleryApp() {
                     onLimited = { readLauncher.launch(readPermission) },
                 )
                 page == Page.MOVE_COPY -> MoveCopyScreen(
-                    entries = albumEntries,
-                    textColor = textColor, muted = muted, accent = accent, surface = surfaceColor,
+                    entries = albumEntries, dockOrder = prefs.dockOrder, manualOrder = prefs.manualMoreOrder, sortId = prefs.albumSortId, statusInset = statusInset,
+                    textColor = textColor, muted = muted, accent = accent, line = line,
                     onBack = { page = moveReturnPage; if (moveFromViewer) clearSelection() },
                     onPick = { entry -> pendingDestination = entry; dialog = "move_method" },
                     onCreateAlbum = { textInput = ""; dialog = "new_album" },
@@ -587,6 +606,7 @@ private fun GalleryApp() {
                             key = { it },
                         ) { rootPageIndex ->
                             if (rootPageIndex == 0) PhotoGrid(
+                                showEmpty = scannedOnce,
                                 externalState = photoGridState,
                                 photos = visiblePhotoList,
                                 columns = prefs.columns,
@@ -639,6 +659,7 @@ private fun GalleryApp() {
                             )
                         }
                         Page.ALBUM -> PhotoGrid(
+                            showEmpty = scannedOnce,
                             photos = activePhotos, columns = prefs.columns, selected = selectedPhotos,
                             hiddenIds = hiddenPhotoIds,
                             onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
@@ -675,6 +696,7 @@ private fun GalleryApp() {
                             onSkipped = { sheet = "skipped" },
                         )
                         Page.BIN -> PhotoGrid(
+                            showEmpty = scannedOnce,
                             photos = binPhotos, columns = prefs.columns, selected = selectedPhotos,
                             hiddenIds = hiddenPhotoIds,
                             onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
@@ -699,6 +721,7 @@ private fun GalleryApp() {
                         onPhotos = { if (page == Page.PHOTOS) scope.launch { photoGridState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(220)) } },
                         onAlbums = { if (page == Page.ALBUMS) scope.launch { albumListState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(1, animationSpec = tween(220)) } },
                         onGrid = { if (page == Page.PHOTOS) scope.launch { prefRepository.cycleColumns() } else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { page = Page.SETTINGS },
+                        onAdd = { textInput = ""; dialog = "new_album" },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
                     )
                     if (selectionMode) SelectionTopBar(
@@ -907,9 +930,10 @@ private fun GalleryApp() {
                     }) { Text(if (dialog == "new_album") "Create" else "Rename", color = accent) } },
                     dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
                 )
-                "move_method" -> Dialog(onDismissRequest = { dialog = null }) {
+                "move_method" -> Dialog(onDismissRequest = { dialog = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { dialog = null }, contentAlignment = Alignment.BottomCenter) {
                     Surface(
-                        modifier = Modifier.widthIn(max = 347.5.dp).fillMaxWidth().height(298.dp),
+                        modifier = Modifier.padding(start = 32.2.dp, end = 32.2.dp, bottom = 51.4.dp).widthIn(max = 347.5.dp).fillMaxWidth().height(298.dp).pointerInput(Unit) { detectTapGestures { } },
                         shape = RoundedCornerShape(46.dp),
                         color = if (dark) Color(0xFF2B2B2B) else Color(0xFFF1F2F4),
                         tonalElevation = 0.dp,
@@ -943,6 +967,7 @@ private fun GalleryApp() {
                             }
                         }
                     }
+                    }
                 }
                 "delete_albums" -> AlertDialog(
                     onDismissRequest = { dialog = null },
@@ -972,34 +997,22 @@ private fun GalleryApp() {
 
 @Composable
 private fun MoveCopyScreen(
-    entries: List<AlbumEntry>, textColor: Color, muted: Color, accent: Color, surface: Color,
+    entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, statusInset: Dp,
+    textColor: Color, muted: Color, accent: Color, line: Color,
     onBack: () -> Unit, onPick: (AlbumEntry) -> Unit, onCreateAlbum: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        AlbumListScreen(
+            entries = entries, dockOrder = dockOrder, manualOrder = manualOrder, sortId = sortId, inOtherScreen = false,
+            selected = emptySet(), selectedMode = false, topSpacer = statusInset + 64.dp, bg = MaterialTheme.colorScheme.background,
+            textColor = textColor, muted = muted, accent = accent, line = line, binCount = 0,
+            onOpen = { entry, _ -> onPick(entry) }, onLong = {}, onOpenOther = {}, onOpenBin = {}, onTapSort = {}, onScroll = {},
+            pickerMode = true,
+        )
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Back", tint = textColor) }
-            Text("Move/Copy", color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        }
-        LazyColumn(contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())) {
-            item {
-                Row(Modifier.fillMaxWidth().clickable(onClick = onCreateAlbum).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x40808080)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.Folder, "Create New Album", tint = muted)
-                        Text("+", color = muted, fontSize = 20.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 7.dp, bottom = 1.dp))
-                    }
-                    Text("Create New Album", color = textColor, fontSize = 16.sp, modifier = Modifier.padding(start = 16.dp))
-                }
-            }
-            items(entries, key = { it.path }) { entry ->
-                Row(Modifier.fillMaxWidth().clickable { onPick(entry) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val cover = entry.photos.maxByOrNull { it.dateTakenMillis }
-                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(surface), contentAlignment = Alignment.Center) {
-                        if (cover != null) AsyncImage(model = File(cover.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        else Icon(Icons.Outlined.Folder, null, tint = muted)
-                    }
-                    Text(entry.name, color = textColor, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp))
-                }
-            }
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.Close, "Close", tint = textColor) }
+            Text("Copy/Move to Album", color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            IconButton(onClick = onCreateAlbum) { Icon(Icons.Outlined.Add, "New album", tint = textColor) }
         }
     }
 }
@@ -1019,7 +1032,7 @@ private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
 }
 
 @Composable
-private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color) {
+private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color, onAdd: () -> Unit = {}) {
     BoxWithConstraints(Modifier.fillMaxWidth().height(statusInset + 128.dp)) {
         val w = maxWidth
         fun collapse(): Float {
@@ -1076,7 +1089,10 @@ private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundatio
             val collapsed = w * .0936f - 24.dp
             IntOffset(0, (statusInset + expanded + (collapsed - expanded) * p - 8.dp).roundToPx())
         }
-        IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort, modifier = Modifier.align(Alignment.TopEnd).padding(end = 48.dp).then(buttonY).size(40.dp)) {
+        if (selectedTab != Page.PHOTOS) IconButton(onClick = onAdd, modifier = Modifier.align(Alignment.TopEnd).padding(end = 48.dp).then(buttonY).size(40.dp)) {
+            Icon(Icons.Outlined.Add, contentDescription = "New album", tint = textColor)
+        }
+        IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort, modifier = Modifier.align(Alignment.TopEnd).padding(end = if (selectedTab == Page.PHOTOS) 48.dp else 92.dp).then(buttonY).size(40.dp)) {
             Icon(if (selectedTab == Page.PHOTOS) Icons.Outlined.GridView else Icons.Outlined.Sort, contentDescription = if (selectedTab == Page.PHOTOS) "Grid size" else "Sort albums", tint = textColor)
         }
         IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp).then(buttonY).size(40.dp)) {
@@ -1137,13 +1153,56 @@ private fun SelectionActionBar(isBin: Boolean, isAlbumSelection: Boolean, rename
 }
 
 @Composable
-private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit) {
+private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, showEmpty: Boolean = true, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit) {
     var groups by remember { mutableStateOf(emptyList<PhotoGroup>()) }
     LaunchedEffect(photos, columns) {
         groups = withContext(Dispatchers.Default) { groupPhotos(photos, columns) }
     }
     val state = externalState ?: rememberLazyGridState()
     val density = LocalDensity.current
+    // touch-and-drag after the long press selects every photo the finger passes over
+    val tileRects = remember { HashMap<String, Rect>() }
+    val photosById = remember(photos) { photos.associateBy { it.id } }
+    var gridRect by remember { mutableStateOf(Rect.Zero) }
+    var dragSelecting by remember { mutableStateOf(false) }
+    var dragPointer by remember { mutableStateOf(Offset.Zero) }
+    var dragSelectEndedAt by remember { mutableLongStateOf(0L) }
+    val onLongNow by rememberUpdatedState(onLong)
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    val hostContext = androidx.compose.ui.platform.LocalContext.current
+    val statusTopPx = WindowInsets.statusBars.getTop(density)
+    fun dragOut(): Boolean {
+        val list = photos.filter { it.id in selected }
+        if (list.isEmpty()) return false
+        dragSelecting = false
+        return startPhotoDrag(hostView, hostContext, list)
+    }
+    val trackedBounds: (String, Rect?) -> Unit = { id, rect ->
+        if (rect == null) tileRects.remove(id) else tileRects[id] = rect
+        onTileBounds(id, rect)
+    }
+    fun selectUnderFinger() {
+        val id = tileRects.entries.firstOrNull { it.value.contains(dragPointer) }?.key ?: return
+        val item = photosById[id] ?: return
+        if (id !in selected) onLongNow(item)
+    }
+    LaunchedEffect(dragSelecting) {
+        while (dragSelecting) {
+            val y = dragPointer.y
+            val edge = with(density) { 96.dp.toPx() }
+            val top = gridRect.top + with(density) { topSpacer.toPx() }
+            val speed = when {
+                y < top + edge * .5f -> -(top + edge * .5f - y) / (edge * .5f) * 22f
+                y > gridRect.bottom - edge -> (y - (gridRect.bottom - edge)) / edge * 22f
+                else -> 0f
+            }
+            if (speed != 0f) {
+                state.scrollBy(speed)
+                selectUnderFinger()
+            }
+            delay(16)
+        }
+    }
     var pinchRaw by remember { mutableFloatStateOf(columns.toFloat()) }
     var pinching by remember { mutableStateOf(false) }
     var pinchEndedAt by remember { mutableLongStateOf(0L) }
@@ -1160,7 +1219,7 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
         columns = GridCells.Fixed(columns),
         state = state,
         userScrollEnabled = !pinching,
-        modifier = Modifier.fillMaxSize().pointerInput(selectionMode) {
+        modifier = Modifier.fillMaxSize().onGloballyPositioned { gridRect = it.boundsInRoot() }.pointerInput(selectionMode) {
             // Must return BEFORE awaitEachGesture: an awaitEachGesture block that returns without
             // suspending is re-run forever on the main thread (freeze, then ANR/crash).
             if (selectionMode) return@pointerInput
@@ -1222,7 +1281,7 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (photos.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "empty", contentType = "empty") {
+            if (showEmpty) item(span = { GridItemSpan(maxLineSpan) }, key = "empty", contentType = "empty") {
                 Text("Nothing here yet.", modifier = Modifier.fillMaxWidth().padding(top = 60.dp, bottom = 60.dp), color = muted, textAlign = TextAlign.Center)
             }
         } else groups.forEachIndexed { groupIndex, group ->
@@ -1238,17 +1297,28 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
                 }
             }
             items(group.photos, key = { it.id }, contentType = { "photo" }) { item ->
-                PhotoTile(item, selected = item.id in selected, showCheckbox = selectionMode, hidden = item.id in hiddenIds, accent = accent, onBounds = onTileBounds, onClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L) onTap(item) }, onLongClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L) onLong(item) })
+                PhotoTile(item, selected = item.id in selected, showCheckbox = selectionMode, hidden = item.id in hiddenIds, accent = accent, onBounds = trackedBounds, onClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L && System.currentTimeMillis() - dragSelectEndedAt >= 350L) onTap(item) }, onLongClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L) onLong(item) },
+                    onDragOut = { dragOut() }, onDragStart = { dragPointer = it; dragSelecting = true; selectUnderFinger() },
+                    onDragMove = { dragPointer = it; if (it.y < statusTopPx + 12f || it.x < -8f || it.y < -8f || it.x > hostView.width + 8f || it.y > hostView.height + 8f) dragOut() else selectUnderFinger() },
+                    onDragEnd = { dragSelecting = false; dragSelectEndedAt = System.currentTimeMillis() })
             }
         }
     }
 }
 
 @Composable
-private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean, hidden: Boolean, accent: Color, onBounds: (String, Rect?) -> Unit, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean, hidden: Boolean, accent: Color, onBounds: (String, Rect?) -> Unit, onClick: () -> Unit, onLongClick: () -> Unit, onDragStart: (Offset) -> Unit = {}, onDragMove: (Offset) -> Unit = {}, onDragEnd: () -> Unit = {}, onDragOut: () -> Boolean = { false }) {
+    val originRef = remember { arrayOf(Offset.Zero) }
     val scale by animateFloatAsState(if (selected) .86f else 1f, label = "tile-scale")
     DisposableEffect(item.id) { onDispose { onBounds(item.id, null) } }
-    Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick, onLongClick = onLongClick).onGloballyPositioned { onBounds(item.id, it.boundsInRoot()) }, contentAlignment = Alignment.Center) {
+    Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick).onGloballyPositioned { originRef[0] = it.positionInRoot(); onBounds(item.id, it.boundsInRoot()) }.pointerInput(item.id) {
+        detectDragGesturesAfterLongPress(
+            onDragStart = { pos -> if (!(selected && showCheckbox && onDragOut())) { onLongClick(); onDragStart(originRef[0] + pos) } },
+            onDrag = { change, _ -> change.consume(); onDragMove(originRef[0] + change.position) },
+            onDragEnd = { onDragEnd() },
+            onDragCancel = { onDragEnd() },
+        )
+    }, contentAlignment = Alignment.Center) {
         if (!hidden) {
             AsyncImage(model = File(item.path), contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
             if (showCheckbox) {
@@ -1261,7 +1331,7 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
 }
 
 @Composable
-private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.LazyListState? = null, onReorder: (List<String>, List<String>) -> Unit = { _, _ -> }, onToast: (String) -> Unit = {}, entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, inOtherScreen: Boolean, selected: Set<String>, selectedMode: Boolean, topSpacer: Dp, bg: Color, textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int, onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit, onTapSort: () -> Unit, onScroll: (Float) -> Unit) {
+private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.LazyListState? = null, onReorder: (List<String>, List<String>) -> Unit = { _, _ -> }, onToast: (String) -> Unit = {}, entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, inOtherScreen: Boolean, selected: Set<String>, selectedMode: Boolean, topSpacer: Dp, bg: Color, textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int, onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit, onTapSort: () -> Unit, onScroll: (Float) -> Unit, pickerMode: Boolean = false) {
     val scrollState = externalState ?: rememberLazyListState()
     val density = LocalDensity.current
     LaunchedEffect(scrollState) {
@@ -1295,222 +1365,386 @@ private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.Lazy
     val shownOther = if (inOtherScreen) sortedOther else emptyList()
     val allPhotos = remember(entries) { entries.flatMap { it.photos }.sortedByDescending { it.dateTakenMillis } }
     val dockWithAll = remember(dockEntries, allPhotos) { dockEntries.map { if (it.id == GalleryAlbumIds.ALL_PHOTOS) it.copy(photos = allPhotos) else it } }
+    val otherEntry = remember(sortedOther) { AlbumEntry("__OTHER__", "Other Albums", "__OTHER__", sortedOther.flatMap { it.photos }.sortedByDescending { it.dateTakenMillis }, true, sortedOther.take(4), sortedOther.size) }
+    val moreForBoard = if (pickerMode) sortedMore + sortedOther else sortedMore
+    var viewport by remember { mutableStateOf(Rect.Zero) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { viewport = it.boundsInRoot() }) {
+        LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else 8.dp)) {
+            if (!inOtherScreen) {
+                item(key = "board") {
+                    AlbumsBoard(
+                        allEntry = dockWithAll.first(), dockItems = dockWithAll.drop(1), moreItems = moreForBoard,
+                        otherEntry = if (pickerMode) null else otherEntry,
+                        sortId = sortId, selected = selected, selectedMode = selectedMode, pickerMode = pickerMode,
+                        textColor = textColor, muted = muted, accent = accent, line = line, binCount = binCount,
+                        viewport = { viewport }, topSpacer = topSpacer, scrollState = scrollState,
+                        onOpen = onOpen, onLong = onLong, onOpenOther = onOpenOther, onOpenBin = onOpenBin,
+                        dockOrder = dockOrder, manualOrder = manualOrder, onReorder = onReorder, onToast = onToast,
+                    )
+                }
+            } else {
+                item(key = "other-grid") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        shownOther.chunked(3).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                row.forEach { entry -> Box(Modifier.weight(1f)) { AlbumTile(entry, entry.path in selected, selectedMode, textColor, muted, accent, { onOpen(entry, true) }, { onLong(entry) }) } }
+                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                        if (shownOther.isEmpty()) Text("Nothing here yet.", color = muted, modifier = Modifier.fillMaxWidth().padding(top = 60.dp), textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class AlbumCell(val key: String, val entry: AlbumEntry?, val fixed: Int)
+
+private class BoardWork(
+    val entry: AlbumEntry, val dock: List<AlbumEntry>, val more: List<AlbumEntry>,
+    val gapZone: Int, val gapIndex: Int, val originZone: Int, val originIndex: Int,
+)
+
+private class BoardGeo {
+    var dockCells: List<AlbumCell> = emptyList()
+    var moreCells: List<AlbumCell> = emptyList()
+    var pad = 0f
+    var gap = 0f
+    var cellW = 0f
+    var cellH = 0f
+    var tileH = 0f
+    var dockTop = 0f
+    var dockBottom = 0f
+    var moreTop = 0f
+    fun cells(zone: Int) = if (zone == 0) dockCells else moreCells
+    fun pos(zone: Int, index: Int) = Offset(pad + (index % 3) * (cellW + gap), (if (zone == 0) dockTop else moreTop) + (index / 3) * tileH)
+    fun rect(zone: Int, index: Int): Rect { val o = pos(zone, index); return Rect(o.x, o.y, o.x + cellW, o.y + cellH) }
+    fun hitIn(zone: Int, p: Offset, margin: Float): Int {
+        val list = cells(zone)
+        for (i in list.indices) if (rect(zone, i).inflate(margin).contains(p)) return i
+        return -1
+    }
+    fun nearest(zone: Int, p: Offset): Int {
+        var best = 0
+        var bestD = Float.MAX_VALUE
+        cells(zone).indices.forEach { i ->
+            val d = (rect(zone, i).center - p).getDistanceSquared()
+            if (d < bestD) { bestD = d; best = i }
+        }
+        return best
+    }
+}
+
+@Composable
+private fun AlbumsBoard(
+    allEntry: AlbumEntry, dockItems: List<AlbumEntry>, moreItems: List<AlbumEntry>, otherEntry: AlbumEntry?,
+    sortId: String, selected: Set<String>, selectedMode: Boolean, pickerMode: Boolean,
+    textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int,
+    viewport: () -> Rect, topSpacer: Dp, scrollState: androidx.compose.foundation.lazy.LazyListState,
+    onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit,
+    dockOrder: List<String>, manualOrder: List<String>, onReorder: (List<String>, List<String>) -> Unit, onToast: (String) -> Unit,
+) {
+    val density = LocalDensity.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val dpPx = with(density) { 1.dp.toPx() }
-    val tileBounds = remember { HashMap<String, Rect>() }
-    val moreTopRef = remember { floatArrayOf(Float.MAX_VALUE) }
-    var dragEntry by remember { mutableStateOf<AlbumEntry?>(null) }
-    var dragPos by remember { mutableStateOf(Offset.Zero) }
-    var dragZone by remember { mutableStateOf("dock") }
-    var dragIndex by remember { mutableIntStateOf(0) }
-    var dragMarker by remember { mutableStateOf<Rect?>(null) }
-    var boxOrigin by remember { mutableStateOf(Offset.Zero) }
-    val dockNow by rememberUpdatedState(dockEntries)
-    val moreNow by rememberUpdatedState(sortedMore)
+    val scope = rememberCoroutineScope()
+    val dp = density.density
+    var boardOrigin by remember { mutableStateOf(Offset.Zero) }
+    var fingerRoot by remember { mutableStateOf(Offset.Zero) }
+    var grab by remember { mutableStateOf(Offset.Zero) }
+    var work by remember { mutableStateOf<BoardWork?>(null) }
+    var armedId by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<Pair<List<AlbumEntry>, List<AlbumEntry>>?>(null) }
+    var dropping by remember { mutableStateOf(false) }
+    var dropFrom by remember { mutableStateOf(Offset.Zero) }
+    var dropTo by remember { mutableStateOf(Offset.Zero) }
+    val dropProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(dockItems, moreItems) { pending = null }
+    val geo = remember { BoardGeo() }
+    val currentWork = work
+    val baseDock = pending?.first ?: dockItems
+    val baseMore = pending?.second ?: moreItems
+    fun cellsWithGap(list: List<AlbumEntry>, zone: Int): List<AlbumCell> {
+        val cells = list.map { AlbumCell(it.id, it, 0) }.toMutableList()
+        if (currentWork != null && currentWork.gapZone == zone) cells.add(currentWork.gapIndex.coerceIn(0, cells.size), AlbumCell("gap", null, 0))
+        return cells
+    }
+    val dockCells = listOf(AlbumCell(allEntry.id, allEntry, 1)) + cellsWithGap(currentWork?.dock ?: baseDock, 0)
+    val moreCells = cellsWithGap(currentWork?.more ?: baseMore, 1) + (if (otherEntry != null) listOf(AlbumCell("__OTHER__", otherEntry, 2)) else emptyList())
+    geo.dockCells = dockCells
+    geo.moreCells = moreCells
+    val onOpenNow by rememberUpdatedState(onOpen)
+    val onLongNow by rememberUpdatedState(onLong)
+    val onOpenOtherNow by rememberUpdatedState(onOpenOther)
+    val selectedModeNow by rememberUpdatedState(selectedMode)
     val sortNow by rememberUpdatedState(sortId)
     val dockOrderNow by rememberUpdatedState(dockOrder)
     val manualNow by rememberUpdatedState(manualOrder)
     val reorderNow by rememberUpdatedState(onReorder)
     val toastNow by rememberUpdatedState(onToast)
-    val dragger = remember {
-        fun locate(entry: AlbumEntry, pos: Offset) {
-            val zone = if (pos.y < moreTopRef[0]) "dock" else "more"
-            val ids = if (zone == "dock") dockNow.filter { it.id != GalleryAlbumIds.ALL_PHOTOS && it.id != entry.id } else moreNow.filter { it.id != entry.id }
-            val rects = ids.map { tileBounds[it.id] }
-            var bestIdx = -1
-            var bestDist = Float.MAX_VALUE
-            var bestMarker: Rect? = null
-            for (k in 0..ids.size) {
-                val anchor: Rect?
-                val after: Boolean
-                if (k < ids.size) { anchor = rects[k]; after = false }
-                else {
-                    anchor = rects.lastOrNull() ?: (if (zone == "dock") tileBounds[GalleryAlbumIds.ALL_PHOTOS] else tileBounds["__OTHER__"])
-                    after = zone == "dock" || ids.isNotEmpty()
-                }
-                if (anchor == null) continue
-                val x = if (after) anchor.right + 6f * dpPx else anchor.left - 6f * dpPx
-                val dx = pos.x - x
-                val dy = pos.y - anchor.center.y
-                val dist = dx * dx + dy * dy
-                if (dist < bestDist) {
-                    bestDist = dist; bestIdx = k
-                    bestMarker = Rect(x - 1.5f * dpPx, anchor.top, x + 1.5f * dpPx, anchor.bottom)
-                }
-            }
-            dragZone = zone
-            dragIndex = bestIdx.coerceAtLeast(0)
-            dragMarker = if (bestIdx >= 0) bestMarker else null
+    val viewportNow by rememberUpdatedState(viewport)
+
+    fun retarget() {
+        val w = work ?: return
+        val p = fingerRoot - boardOrigin
+        val zone = if (p.y < (geo.dockBottom + geo.moreTop) / 2f) 0 else 1
+        var hit = geo.hitIn(zone, p, 6f * dp)
+        if (hit < 0) hit = geo.nearest(zone, p)
+        val cells = geo.cells(zone)
+        val cell = cells.getOrNull(hit) ?: return
+        val list = if (zone == 0) w.dock else w.more
+        val n = list.size
+        val g = if (w.gapZone == zone) w.gapIndex else -1
+        val t = when (cell.fixed) {
+            1 -> 0
+            2 -> n
+            else -> if (zone == 0) hit - 1 else hit
         }
-        AlbumDragger(
-            onBounds = { entry, rect -> if (rect == null) { tileBounds.remove(entry.id) } else { tileBounds[entry.id] = rect } },
-            onStart = { entry, pos -> dragEntry = entry; dragPos = pos; locate(entry, pos) },
-            onMove = { pos -> dragPos = pos; dragEntry?.let { locate(it, pos) } },
-            onEnd = { dropped ->
-                val entry = dragEntry
-                val zone = dragZone
-                val index = dragIndex
-                val hadSlot = dragMarker != null
-                dragEntry = null
-                dragMarker = null
-                if (dropped && entry != null && hadSlot) {
-                    val wasDock = dockNow.any { it.id == entry.id && it.id != GalleryAlbumIds.ALL_PHOTOS }
-                    if ((zone == "dock") == wasDock && sortNow != GalleryAlbumSortIds.MANUAL) {
-                        toastNow("Choose Manually to reorder albums")
-                    } else {
-                        val ordered = (if (zone == "dock") dockNow.filter { it.id != GalleryAlbumIds.ALL_PHOTOS && it.id != entry.id } else moreNow.filter { it.id != entry.id }).toMutableList()
-                        ordered.add(index.coerceIn(0, ordered.size), entry)
-                        if (zone == "dock") {
-                            reorderNow(listOf(GalleryAlbumIds.ALL_PHOTOS) + ordered.map { it.id }, manualNow.filter { it != entry.path })
-                            if (!wasDock) toastNow("Pinned")
-                        } else {
-                            reorderNow(listOf(GalleryAlbumIds.ALL_PHOTOS) + dockOrderNow.filter { it != entry.id && it != GalleryAlbumIds.ALL_PHOTOS }, ordered.map { it.path })
-                            if (wasDock) toastNow("Moved to More Albums")
-                        }
-                    }
-                }
-            },
-            haptic = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
-            draggingId = { dragEntry?.id },
-        )
+        if (cell.entry == null && cell.key == "gap") return
+        val newIndex = minOf(t, n)
+        if (g >= 0 && newIndex == g) return
+        if (zone == w.gapZone && newIndex == w.gapIndex) return
+        work = BoardWork(w.entry, w.dock, w.more, zone, newIndex, w.originZone, w.originIndex)
+        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
     }
-    Box(Modifier.fillMaxSize().onGloballyPositioned { boxOrigin = it.positionInRoot() }) {
-    LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else 8.dp)) {
-        if (!inOtherScreen) {
-            item(key = "dock") { AlbumGrid(entries = dockWithAll, selected = selected, selectedMode = selectedMode, textColor = textColor, muted = muted, accent = accent, onOpen = { onOpen(it, false) }, onLong = onLong, dragger = dragger) }
-            item(key = "more-title") { Text("More Albums", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 2.dp)) }
-            item(key = "more-grid") {
-                val otherEntry = remember(sortedOther) { AlbumEntry("__OTHER__", "Other Albums", "__OTHER__", sortedOther.flatMap { it.photos }.sortedByDescending { it.dateTakenMillis }, true, sortedOther.take(4), sortedOther.size) }
-                val rows = remember(sortedMore, otherEntry) { (sortedMore + otherEntry).chunked(3) }
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).onGloballyPositioned { moreTopRef[0] = it.positionInRoot().y }) {
-                    rows.forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEach { entry -> Box(Modifier.weight(1f)) {
-                                if (entry.id == "__OTHER__") AlbumTile(entry, false, false, textColor, muted, accent, onClick = onOpenOther, onLong = {}, dragger = dragger)
-                                else AlbumTile(entry, entry.path in selected, selectedMode, textColor, muted, accent, { onOpen(entry, false) }, { onLong(entry) }, dragger)
-                            } }
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+
+    suspend fun finishDrag() {
+        val w = work ?: return
+        var gapZone = w.gapZone
+        var gapIndex = w.gapIndex
+        var revert = false
+        if (sortNow != GalleryAlbumSortIds.MANUAL && gapZone == w.originZone) {
+            revert = true
+            gapZone = w.originZone
+            gapIndex = w.originIndex
+            work = BoardWork(w.entry, w.dock, w.more, gapZone, gapIndex, w.originZone, w.originIndex)
+            toastNow("Choose Manually to reorder albums")
+        }
+        val slotIndex = if (gapZone == 0) gapIndex + 1 else gapIndex
+        dropFrom = fingerRoot - boardOrigin - grab
+        dropTo = geo.pos(gapZone, slotIndex)
+        dropping = true
+        dropProgress.snapTo(0f)
+        dropProgress.animateTo(1f, androidx.compose.animation.core.tween(230, easing = androidx.compose.animation.core.CubicBezierEasing(.2f, .8f, .2f, 1f)))
+        if (!revert) {
+            val dockFinal = w.dock.toMutableList()
+            val moreFinal = w.more.toMutableList()
+            if (gapZone == 0) dockFinal.add(gapIndex.coerceIn(0, dockFinal.size), w.entry) else moreFinal.add(gapIndex.coerceIn(0, moreFinal.size), w.entry)
+            pending = dockFinal to moreFinal
+            if (gapZone == 0) {
+                reorderNow(listOf(GalleryAlbumIds.ALL_PHOTOS) + dockFinal.map { it.id }, manualNow.filter { it != w.entry.path })
+                if (w.originZone != 0) toastNow("Pinned")
+            } else {
+                reorderNow(listOf(GalleryAlbumIds.ALL_PHOTOS) + dockOrderNow.filter { it != w.entry.id && it != GalleryAlbumIds.ALL_PHOTOS }, moreFinal.map { it.path })
+                if (w.originZone == 0) toastNow("Moved to More Albums")
+            }
+        }
+        work = null
+        dropping = false
+    }
+
+    // auto-scroll while an album is held near the top or bottom edge
+    LaunchedEffect(work != null && !dropping) {
+        while (work != null && !dropping) {
+            val v = viewportNow()
+            val topEdge = v.top + with(density) { topSpacer.toPx() }
+            val y = fingerRoot.y
+            val zone = 110f * dp
+            val speed = when {
+                y < topEdge + zone * .4f -> -(topEdge + zone * .4f - y) / (zone * .4f) * 16f
+                y > v.bottom - zone -> (y - (v.bottom - zone)) / zone * 16f
+                else -> 0f
+            }
+            if (speed != 0f) {
+                scrollState.scrollBy(speed * dp / 2f)
+                retarget()
+            }
+            kotlinx.coroutines.delay(16)
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val boardW = constraints.maxWidth.toFloat()
+        geo.pad = 16f * dp
+        geo.gap = 12f * dp
+        geo.cellW = (boardW - 2f * geo.pad - 2f * geo.gap) / 3f
+        geo.cellH = geo.cellW + 46f * dp
+        geo.tileH = geo.cellH + 8f * dp
+        geo.dockTop = 8f * dp
+        geo.dockBottom = geo.dockTop + kotlin.math.ceil(dockCells.size / 3f) * geo.tileH
+        val titleH = 46f * dp
+        geo.moreTop = geo.dockBottom + titleH
+        val moreBottom = geo.moreTop + kotlin.math.ceil(moreCells.size / 3f) * geo.tileH
+        val binTop = moreBottom + 8f * dp
+        val binH = 66f * dp
+        val totalH = if (pickerMode) moreBottom + 8f * dp else binTop + binH + 8f * dp
+        val cellWdp = with(density) { geo.cellW.toDp() }
+        val cellHdp = with(density) { geo.cellH.toDp() }
+        val moveSpec = androidx.compose.animation.core.tween<IntOffset>(240, easing = androidx.compose.animation.core.CubicBezierEasing(.2f, .8f, .2f, 1f))
+        Box(
+            Modifier.fillMaxWidth().height(with(density) { totalH.toDp() })
+                .onGloballyPositioned { boardOrigin = it.positionInRoot() }
+                .pointerInput(pickerMode) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        if (work != null || dropping) return@awaitEachGesture
+                        var zone = 0
+                        var index = geo.hitIn(0, down.position, 0f)
+                        if (index < 0) { zone = 1; index = geo.hitIn(1, down.position, 0f) }
+                        if (index < 0) return@awaitEachGesture
+                        val cell = geo.cells(zone)[index]
+                        val entry = cell.entry ?: return@awaitEachGesture
+                        val slop = viewConfiguration.touchSlop
+                        val dragSlop = 8.dp.toPx()
+                        val tap = {
+                            if (cell.fixed == 2) onOpenOtherNow() else onOpenNow(entry, false)
                         }
+                        val draggable = !pickerMode && cell.fixed == 0
+                        val pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                        if (!draggable) {
+                            var outcome = 0
+                            while (outcome == 0) {
+                                val event = awaitPointerEvent(pass)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) outcome = 2
+                                else if (!change.pressed) { change.consume(); outcome = 1 }
+                                else if ((change.position - down.position).getDistance() > slop) outcome = 2
+                            }
+                            if (outcome == 1) tap()
+                            return@awaitEachGesture
+                        }
+                        val first = withTimeoutOrNull(200L) {
+                            var outcome = 0
+                            while (outcome == 0) {
+                                val event = awaitPointerEvent(pass)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) outcome = 2
+                                else if (!change.pressed) { change.consume(); outcome = 1 }
+                                else if ((change.position - down.position).getDistance() > slop) outcome = 2
+                            }
+                            outcome
+                        }
+                        if (first == 1) { tap(); return@awaitEachGesture }
+                        if (first == 2) return@awaitEachGesture
+                        // held: the album lifts
+                        armedId = entry.id
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        val canHoldSelect = !selectedModeNow
+                        val second = withTimeoutOrNull(if (canHoldSelect) 650L else 100000L) {
+                            var outcome = 0
+                            while (outcome == 0) {
+                                val event = awaitPointerEvent(pass)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) outcome = 3
+                                else if (!change.pressed) { change.consume(); outcome = 1 }
+                                else if ((change.position - down.position).getDistance() > dragSlop) { change.consume(); outcome = 2 }
+                                else change.consume()
+                            }
+                            outcome
+                        }
+                        if (second == 1) { armedId = null; tap(); return@awaitEachGesture }
+                        if (second == 3) { armedId = null; return@awaitEachGesture }
+                        if (second == null) {
+                            armedId = null
+                            onLongNow(entry)
+                            do {
+                                val event = awaitPointerEvent(pass)
+                                event.changes.forEach { it.consume() }
+                            } while (event.changes.any { it.pressed })
+                            return@awaitEachGesture
+                        }
+                        // drag: neighbours move aside live while the album follows the finger
+                        armedId = null
+                        val dockList = geo.dockCells.filter { it.fixed == 0 }.mapNotNull { it.entry }.filter { it.id != entry.id }
+                        val moreList = geo.moreCells.filter { it.fixed == 0 }.mapNotNull { it.entry }.filter { it.id != entry.id }
+                        val origin = (if (zone == 0) geo.dockCells else geo.moreCells).filter { it.fixed == 0 }.indexOfFirst { it.key == entry.id }.coerceAtLeast(0)
+                        grab = down.position - geo.pos(zone, index)
+                        fingerRoot = boardOrigin + down.position
+                        work = BoardWork(entry, dockList, moreList, zone, origin, zone, origin)
+                        var running = true
+                        while (running) {
+                            val event = awaitPointerEvent(pass)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null) running = false
+                            else if (!change.pressed) { change.consume(); running = false }
+                            else {
+                                change.consume()
+                                fingerRoot = boardOrigin + change.position
+                                retarget()
+                            }
+                        }
+                        scope.launch { finishDrag() }
+                    }
+                },
+        ) {
+            val titleTarget = IntOffset(0, geo.dockBottom.roundToInt())
+            val titleOffset by androidx.compose.animation.core.animateIntOffsetAsState(titleTarget, moveSpec, label = "title")
+            Text("More Albums", color = textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.offset { titleOffset }.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 2.dp))
+            listOf(0 to dockCells, 1 to moreCells).forEach { (zone, cells) ->
+                cells.forEachIndexed { i, c ->
+                    val e = c.entry
+                    if (e != null) key(c.key) {
+                        val target = geo.pos(zone, i)
+                        BoardTile(
+                            entry = e, target = IntOffset(target.x.roundToInt(), target.y.roundToInt()), moveSpec = moveSpec,
+                            wDp = cellWdp, hDp = cellHdp, lifted = armedId == e.id,
+                            selected = e.path in selected, showCheckbox = selectedMode && c.fixed == 0,
+                            textColor = textColor, muted = muted, accent = accent,
+                        )
                     }
                 }
             }
-            item(key = "bin-row") {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp).border(width = .5.dp, color = line).clickable(onClick = onOpenBin).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!pickerMode) {
+                val binOffset by androidx.compose.animation.core.animateIntOffsetAsState(IntOffset(0, binTop.roundToInt()), moveSpec, label = "bin")
+                Row(Modifier.offset { binOffset }.fillMaxWidth().height(with(density) { binH.toDp() }).border(width = .5.dp, color = line).clickable(onClick = onOpenBin).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Delete, null, tint = textColor)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) { Text("Bin", color = textColor); Text("$binCount items · kept for 30 days", color = muted, fontSize = 13.sp) }
                     Text("›", color = muted, fontSize = 24.sp)
                 }
             }
-        } else {
-            item(key = "other-grid") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    shownOther.chunked(3).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEach { entry -> Box(Modifier.weight(1f)) { AlbumTile(entry, entry.path in selected, selectedMode, textColor, muted, accent, { onOpen(entry, true) }, { onLong(entry) }) } }
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                    if (shownOther.isEmpty()) Text("Nothing here yet.", color = muted, modifier = Modifier.fillMaxWidth().padding(top = 60.dp), textAlign = TextAlign.Center)
+            val ghostEntry = currentWork?.entry
+            if (ghostEntry != null) {
+                val progress = dropProgress.value
+                Box(
+                    Modifier.offset {
+                        val p = if (dropping) androidx.compose.ui.geometry.lerp(dropFrom, dropTo, dropProgress.value) else fingerRoot - boardOrigin - grab
+                        IntOffset(p.x.roundToInt(), p.y.roundToInt())
+                    }.size(cellWdp, cellHdp).zIndex(5f).graphicsLayer {
+                        val s = if (dropping) 1.06f + (1f - 1.06f) * dropProgress.value else 1.06f
+                        scaleX = s; scaleY = s
+                        alpha = if (dropping) .92f + .08f * dropProgress.value else .92f
+                    },
+                ) {
+                    AlbumTileBody(ghostEntry, false, false, !dropping || progress < .98f, textColor, muted, accent)
                 }
-            }
-        }
-    }
-    val ghost = dragEntry
-    if (ghost != null) {
-        val marker = dragMarker
-        if (marker != null) Box(Modifier.offset { IntOffset((marker.left - boxOrigin.x).roundToInt(), (marker.top - boxOrigin.y).roundToInt()) }.size(width = 3.dp, height = with(density) { marker.height.toDp() }).clip(RoundedCornerShape(2.dp)).background(accent))
-        val ghostPx = tileBounds[ghost.id]?.width ?: (100f * dpPx)
-        Box(Modifier.offset { IntOffset((dragPos.x - boxOrigin.x - ghostPx / 2f).roundToInt(), (dragPos.y - boxOrigin.y - ghostPx / 2f).roundToInt()) }.width(with(density) { ghostPx.toDp() }).graphicsLayer { scaleX = 1.06f; scaleY = 1.06f; alpha = .92f }) {
-            AlbumTile(ghost, false, false, textColor, muted, accent, {}, {})
-        }
-    }
-    }
-}
-
-@Composable
-private fun AlbumGrid(entries: List<AlbumEntry>, selected: Set<String>, selectedMode: Boolean, textColor: Color, muted: Color, accent: Color, onOpen: (AlbumEntry) -> Unit, onLong: (AlbumEntry) -> Unit, dragger: AlbumDragger? = null) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        entries.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { entry -> Box(Modifier.weight(1f)) { AlbumTile(entry, entry.path in selected, selectedMode, textColor, muted, accent, { onOpen(entry) }, { onLong(entry) }, dragger) } }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
-private class AlbumDragger(
-    val onBounds: (AlbumEntry, Rect?) -> Unit,
-    val onStart: (AlbumEntry, Offset) -> Unit,
-    val onMove: (Offset) -> Unit,
-    val onEnd: (Boolean) -> Unit,
-    val haptic: () -> Unit,
-    val draggingId: () -> String?,
-)
+@Composable
+private fun BoardTile(
+    entry: AlbumEntry, target: IntOffset, moveSpec: androidx.compose.animation.core.AnimationSpec<IntOffset>, wDp: Dp, hDp: Dp, lifted: Boolean,
+    selected: Boolean, showCheckbox: Boolean, textColor: Color, muted: Color, accent: Color,
+) {
+    val offset by androidx.compose.animation.core.animateIntOffsetAsState(target, moveSpec, label = "tile")
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (lifted) 1.06f else 1f, androidx.compose.animation.core.tween(150), label = "lift")
+    Box(Modifier.offset { offset }.size(wDp, hDp).graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (lifted) .92f else 1f }) {
+        AlbumTileBody(entry, selected, showCheckbox, lifted, textColor, muted, accent)
+    }
+}
 
 @Composable
-private fun AlbumTile(entry: AlbumEntry, selected: Boolean, showCheckbox: Boolean, textColor: Color, muted: Color, accent: Color, onClick: () -> Unit, onLong: () -> Unit, dragger: AlbumDragger? = null) {
-    val originRef = remember { arrayOf(Offset.Zero) }
-    val clickNow by rememberUpdatedState(onClick)
-    val longNow by rememberUpdatedState(onLong)
-    DisposableEffect(entry.id) { onDispose { dragger?.onBounds?.invoke(entry, null) } }
-    val canDrag = dragger != null && !showCheckbox && entry.id != GalleryAlbumIds.ALL_PHOTOS && entry.id != "__OTHER__"
-    var tileModifier: Modifier = Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = if (dragger != null && dragger.draggingId() == entry.id) .3f else 1f }
-    if (dragger != null) tileModifier = tileModifier.onGloballyPositioned { originRef[0] = it.positionInRoot(); dragger.onBounds(entry, it.boundsInRoot()) }
-    tileModifier = if (canDrag && dragger != null) tileModifier.pointerInput(entry.id) {
-        // hold ~200ms then move = drag the album; hold still ~850ms = select; quick tap = open
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            val slop = viewConfiguration.touchSlop
-            val dragSlop = 8.dp.toPx()
-            val first = withTimeoutOrNull(200L) {
-                var outcome = 0
-                while (outcome == 0) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                    if (change == null || change.isConsumed) outcome = 2
-                    else if (!change.pressed) { change.consume(); outcome = 1 }
-                    else if ((change.position - down.position).getDistance() > slop) outcome = 2
-                }
-                outcome
-            }
-            if (first == 1) { clickNow(); return@awaitEachGesture }
-            if (first == 2) return@awaitEachGesture
-            val second = withTimeoutOrNull(650L) {
-                var outcome = 0
-                while (outcome == 0) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                    if (change == null) outcome = 3
-                    else if (!change.pressed) { change.consume(); outcome = 1 }
-                    else if ((change.position - down.position).getDistance() > dragSlop) { change.consume(); outcome = 2 }
-                }
-                outcome
-            }
-            if (second == 1) { clickNow(); return@awaitEachGesture }
-            if (second == 3) return@awaitEachGesture
-            if (second == null) {
-                longNow()
-                do {
-                    val event = awaitPointerEvent()
-                    event.changes.forEach { it.consume() }
-                } while (event.changes.any { it.pressed })
-                return@awaitEachGesture
-            }
-            dragger.haptic()
-            dragger.onStart(entry, originRef[0] + down.position)
-            var running = true
-            while (running) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id }
-                if (change == null) { dragger.onEnd(false); running = false }
-                else if (!change.pressed) { change.consume(); dragger.onEnd(true); running = false }
-                else { change.consume(); dragger.onMove(originRef[0] + change.position) }
-            }
-        }
-    } else tileModifier.combinedClickable(onClick = onClick, onLongClick = onLong)
-    Column(tileModifier) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1A1A)), contentAlignment = Alignment.Center) {
+private fun AlbumTile(entry: AlbumEntry, selected: Boolean, showCheckbox: Boolean, textColor: Color, muted: Color, accent: Color, onClick: () -> Unit, onLong: () -> Unit) {
+    Box(Modifier.padding(bottom = 8.dp).combinedClickable(onClick = onClick, onLongClick = onLong)) {
+        AlbumTileBody(entry, selected, showCheckbox, false, textColor, muted, accent)
+    }
+}
+
+@Composable
+private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Boolean, lifted: Boolean, textColor: Color, muted: Color, accent: Color) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).then(if (lifted) Modifier.shadow(10.dp, RoundedCornerShape(14.dp)) else Modifier).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1A1A)), contentAlignment = Alignment.Center) {
             if (entry.id == "__OTHER__") {
                 val mosaic = entry.mosaicAlbums.map { it.photos.firstOrNull() }
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1551,11 +1785,6 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
         }
         Divider(color = line)
         SettingsSection("Library", accent)
-        Row(Modifier.fillMaxWidth().clickable(onClick = onSkipped).padding(horizontal = 16.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text("Skipped folders", color = textColor); Text("Photos only. Hidden folders (name starts with “.”) and folders with a .nomedia file are ignored.", color = muted, fontSize = 13.sp) }
-            Text("›", color = muted, fontSize = 24.sp)
-        }
-        Divider(color = line)
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) { Text("Storage", color = textColor); Text("All media stays on this device. No cloud, no account.", color = muted, fontSize = 13.sp) }
     }
 }
@@ -1600,6 +1829,8 @@ private fun ViewerScreen(
     }
     var dragAmount by remember(item.id) { mutableFloatStateOf(0f) }
     var barsVisible by remember { mutableStateOf(true) }
+    val dragHost = androidx.compose.ui.platform.LocalView.current
+    val dragContext = androidx.compose.ui.platform.LocalContext.current
     var dismissY by remember(item.id) { mutableFloatStateOf(0f) }
     var flingJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // 13. the status bar follows the controls
@@ -1728,6 +1959,7 @@ private fun ViewerScreen(
                 .pointerInput(item.id, showInfo) {
                     detectTapGestures(
                         onTap = { if (showInfo) onInfo() else barsVisible = !barsVisible },
+                        onLongPress = { startPhotoDrag(dragHost, dragContext, listOf(item)) },
                         onDoubleTap = { tap ->
                             val current = currentZoom.value
                             val startPan = pan
@@ -1903,6 +2135,36 @@ private fun sheetTitle(sheet: String): String = when (sheet) {
     "create" -> "Create"
     "skipped" -> "Skipped folders"
     else -> ""
+}
+
+/** System drag-and-drop so photos can be dropped into another app (split screen, floating windows, vivo Origin Island). */
+private fun startPhotoDrag(view: android.view.View, context: android.content.Context, photos: List<PhotoItem>): Boolean {
+    if (photos.isEmpty()) return false
+    return runCatching {
+        val uris = photos.take(50).map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(it.path)) }
+        val mimes = photos.take(50).map { android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension.lowercase()) ?: "image/*" }.distinct().toTypedArray()
+        val clip = android.content.ClipData("Photos", mimes, android.content.ClipData.Item(uris.first()))
+        uris.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+        val thumb = run {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(photos.first().path, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 360) sample *= 2
+            BitmapFactory.decodeFile(photos.first().path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+        val shadow = object : android.view.View.DragShadowBuilder(view) {
+            override fun onProvideShadowMetrics(size: android.graphics.Point, touch: android.graphics.Point) {
+                val w = thumb?.width ?: 160
+                val h = thumb?.height ?: 160
+                size.set(w, h)
+                touch.set(w / 2, h / 2)
+            }
+            override fun onDrawShadow(canvas: android.graphics.Canvas) {
+                if (thumb != null) canvas.drawBitmap(thumb, 0f, 0f, null)
+            }
+        }
+        view.startDragAndDrop(clip, shadow, null, android.view.View.DRAG_FLAG_GLOBAL or android.view.View.DRAG_FLAG_GLOBAL_URI_READ)
+    }.getOrDefault(false)
 }
 
 private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem>) {

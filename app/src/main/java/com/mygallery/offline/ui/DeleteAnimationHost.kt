@@ -25,7 +25,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -54,6 +56,12 @@ internal data class GalleryAnimation(
     val staggerMs: Int,
     val durationMs: Int,
     val completion: CompletableDeferred<Unit>,
+    /** Multi-photo delete: where the photos gather before being thrown as one bundle. */
+    val gather: Offset? = null,
+    val pileSize: Float = 0f,
+    val gatherMs: Int = 0,
+    val throwDelayMs: Int = 0,
+    val groupIndex: Int = 0,
 )
 
 /** Bounce/flash state for the Delete or Restore button the photo flies into. */
@@ -214,7 +222,7 @@ private fun updatePulse(pulse: TargetPulse, kind: GalleryAnimationKind, clockMs:
         val begin = d * .92f
         val t = (clockMs - begin) / 460f
         if (t in 0f..1f) {
-            val keys = listOf(floatArrayOf(0f, 1f, 0f), floatArrayOf(.3f, 1.55f, -14f), floatArrayOf(.6f, .9f, 8f), floatArrayOf(1f, 1f, 0f))
+            val keys = listOf(floatArrayOf(0f, 1f, 0f), floatArrayOf(.3f, 1.4f, -10f), floatArrayOf(.6f, .94f, 6f), floatArrayOf(1f, 1f, 0f))
             for (i in 0 until keys.lastIndex) {
                 val a = keys[i]
                 val b = keys[i + 1]
@@ -241,22 +249,49 @@ internal fun DeleteAnimationHost(animations: List<GalleryAnimation>, firstFrame:
             val d = animation.durationMs.toFloat()
             val restore = animation.kind == GalleryAnimationKind.RESTORE
             val forever = animation.kind == GalleryAnimationKind.DELETE_FOREVER
-            val total = if (restore) maxOf(d, 620f) else maxOf(d, d * .92f + 460f, if (forever) d * .92f + 760f else 0f)
+            val lead = (animation.gatherMs + animation.throwDelayMs).toFloat()
+            val total = lead + (if (restore) maxOf(d, 620f) else maxOf(d, d * .92f + 460f, if (forever) d * .92f + 760f else 0f))
             LaunchedEffect(animation.id) {
                 delay(animation.staggerMs.toLong())
                 animate(0f, total, animationSpec = tween(total.toInt(), easing = LinearEasing)) { value, _ ->
                     clock = value
-                    updatePulse(pulse, animation.kind, value, d)
+                    updatePulse(pulse, animation.kind, value - lead, d)
                 }
                 animation.completion.complete(Unit)
             }
             val image = remember(animation.id) { animation.bitmap.asImageBitmap() }
+            val bitColors = remember(animation.id) {
+                fun px(fx: Float, fy: Float): Color {
+                    val b = animation.bitmap
+                    return Color(b.getPixel((b.width * fx).toInt().coerceIn(0, b.width - 1), (b.height * fy).toInt().coerceIn(0, b.height - 1)))
+                }
+                listOf(px(.25f, .3f), px(.5f, .5f), px(.75f, .7f), Color(0xFFD0D0D0))
+            }
             Canvas(Modifier.fillMaxSize()) {
+                if (!firstFrame.isCompleted) firstFrame.complete(Unit)
                 val dp = 1.dp.toPx()
-                val p = (clock / d).coerceIn(0f, 1f)
-                val w = animation.start.width.coerceAtLeast(1f)
-                val h = animation.start.height.coerceAtLeast(1f)
-                val c0 = animation.start.center
+                val pile = animation.gather
+                val baseRot = if (pile != null) (rnd(animation.groupIndex, 11) - .5f) * 18f else 0f
+                if (pile != null && clock < lead) {
+                    // several photos: they gather into a pile first, then the pile is thrown away
+                    val q = EaseInOutCss.transform((clock / animation.gatherMs.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    val gw = lerpF(animation.start.width, animation.pileSize, q)
+                    val gh = lerpF(animation.start.height, animation.pileSize, q)
+                    withTransform({
+                        translate(lerpF(animation.start.center.x, pile.x, q), lerpF(animation.start.center.y, pile.y, q))
+                        rotate(baseRot * q, pivot = Offset.Zero)
+                    }) {
+                        drawRect(Color.Black.copy(alpha = .22f), topLeft = Offset(-gw / 2f, -gh / 2f + 5f * dp), size = Size(gw, gh))
+                        drawCover(image, gw, gh, 1f, null)
+                    }
+                    return@Canvas
+                }
+                val startRect = if (pile != null) Rect(Offset(pile.x - animation.pileSize / 2f, pile.y - animation.pileSize / 2f), Size(animation.pileSize, animation.pileSize)) else animation.start
+                val core = clock - lead
+                val p = (core / d).coerceIn(0f, 1f)
+                val w = startRect.width.coerceAtLeast(1f)
+                val h = startRect.height.coerceAtLeast(1f)
+                val c0 = startRect.center
                 val end = if (restore) Offset(size.width / 2f, 34f * dp) else animation.target
                 val dx = end.x - c0.x
                 val dy = end.y - c0.y
@@ -289,29 +324,15 @@ internal fun DeleteAnimationHost(animations: List<GalleryAnimation>, firstFrame:
                     withTransform({
                         translate(c0.x + kf.tx, c0.y + kf.ty)
                         scale(kf.sx, kf.sy, pivot = Offset.Zero)
-                        rotate(kf.rot, pivot = Offset.Zero)
+                        rotate(kf.rot + baseRot * (1f - (p / .12f).coerceIn(0f, 1f)), pivot = Offset.Zero)
                     }) {
                         // soft drop shadow (0 6px 8px rgba(0,0,0,.5))
                         withTransform({ translate(0f, 6f * dp) }) {
-                            drawPath(path, Color.Black.copy(alpha = .38f * kf.alpha))
+                            drawPath(path, Color.Black.copy(alpha = .22f * kf.alpha))
+                            for (k in 1..4) drawPath(path, Color.Black.copy(alpha = .06f * kf.alpha), style = androidx.compose.ui.graphics.drawscope.Stroke(width = k * 3f * dp))
                         }
                         clipPath(path) {
-                            // centre-crop the photo to the tile like object-fit: cover
-                            val bw = image.width
-                            val bh = image.height
-                            val boxAspect = w / h
-                            val imgAspect = bw.toFloat() / bh.toFloat()
-                            val srcW = if (imgAspect > boxAspect) (bh * boxAspect).toInt().coerceAtLeast(1) else bw
-                            val srcH = if (imgAspect > boxAspect) bh else (bw / boxAspect).toInt().coerceAtLeast(1)
-                            drawImage(
-                                image,
-                                srcOffset = IntOffset((bw - srcW) / 2, (bh - srcH) / 2),
-                                srcSize = IntSize(srcW, srcH),
-                                dstOffset = IntOffset((-w / 2f).toInt(), (-h / 2f).toInt()),
-                                dstSize = IntSize(w.toInt(), h.toInt()),
-                                alpha = kf.alpha,
-                                colorFilter = filter,
-                            )
+                            drawCover(image, w, h, kf.alpha, filter)
                             if (ovAlpha > 0.001f) {
                                 val a = ovAlpha * kf.alpha
                                 val rad = 32f * PI.toFloat() / 180f
@@ -351,7 +372,7 @@ internal fun DeleteAnimationHost(animations: List<GalleryAnimation>, firstFrame:
                 }
 
                 if (forever) {
-                    val bt = (clock - d * .92f) / 760f
+                    val bt = (core - d * .92f) / 760f
                     if (bt in 0f..1f) {
                         for (i in 0 until 16) {
                             val z = (4f + rnd(i, 3) * 7f) * dp
@@ -375,15 +396,34 @@ internal fun DeleteAnimationHost(animations: List<GalleryAnimation>, firstFrame:
                             val top = animation.target.y + oy
                             rotate(rot, pivot = Offset(left + z / 2f, top + z * .4f)) {
                                 drawRect(
-                                    (if (i % 3 != 0) Color(0xFFD0D0D0) else Color(0xFF8A8A8A)).copy(alpha = alpha),
+                                    bitColors[i % bitColors.size].copy(alpha = alpha),
                                     topLeft = Offset(left, top), size = Size(z, z * .8f),
                                 )
                             }
                         }
                     }
                 }
-                if (!firstFrame.isCompleted) firstFrame.complete(Unit)
             }
         }
     }
+}
+
+
+private fun DrawScope.drawCover(image: ImageBitmap, w: Float, h: Float, alpha: Float, colorFilter: ColorFilter?) {
+    // centre-crop the photo to the box like object-fit: cover
+    val bw = image.width
+    val bh = image.height
+    val boxAspect = w / h
+    val imgAspect = bw.toFloat() / bh.toFloat()
+    val srcW = if (imgAspect > boxAspect) (bh * boxAspect).toInt().coerceAtLeast(1) else bw
+    val srcH = if (imgAspect > boxAspect) bh else (bw / boxAspect).toInt().coerceAtLeast(1)
+    drawImage(
+        image,
+        srcOffset = IntOffset((bw - srcW) / 2, (bh - srcH) / 2),
+        srcSize = IntSize(srcW, srcH),
+        dstOffset = IntOffset((-w / 2f).toInt(), (-h / 2f).toInt()),
+        dstSize = IntSize(w.toInt(), h.toInt()),
+        alpha = alpha,
+        colorFilter = colorFilter,
+    )
 }

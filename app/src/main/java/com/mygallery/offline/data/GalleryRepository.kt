@@ -77,6 +77,16 @@ class GalleryRepository(private val context: Context) {
     private val mutex = Mutex()
     private val binDirectory = File(appContext.filesDir, "gallery-bin")
     private val binIndex = File(binDirectory, "index.json")
+    @Volatile private var knownByPath: Map<String, PhotoItem>? = null
+    @Volatile private var lastSaved: List<PhotoItem>? = null
+
+    private fun known(): Map<String, PhotoItem> =
+        knownByPath ?: PhotoListCache.load(appContext).associateBy { it.path }.also { knownByPath = it }
+
+    /** The previous scan from disk, minus anything that no longer exists. Used to fill the grid instantly. */
+    suspend fun cachedPhotos(): List<PhotoItem> = withContext(Dispatchers.IO) {
+        PhotoListCache.load(appContext).filter { File(it.path).exists() }.sortedByDescending { it.dateTakenMillis }
+    }
 
     /** Returns the strongest currently granted image/storage access mode. */
     fun storageAccess(): StorageAccess = when {
@@ -97,7 +107,13 @@ class GalleryRepository(private val context: Context) {
             StorageAccess.NONE -> throw SecurityException(
                 "Grant All files access or image-reading permission before scanning photos."
             )
-        }.sortedByDescending { it.dateTakenMillis }
+        }.sortedByDescending { it.dateTakenMillis }.also { list ->
+            knownByPath = list.associateBy { it.path }
+            if (list != lastSaved) {
+                lastSaved = list
+                PhotoListCache.save(appContext, list)
+            }
+        }
     }
 
     /** Return one row per distinct folder containing images, sorted alphabetically. */
@@ -383,6 +399,7 @@ class GalleryRepository(private val context: Context) {
 
     private fun scanFilesystem(): List<PhotoItem> {
         val dateTakenByPath = queryMediaStoreDates()
+        val previous = known()
         val found = mutableListOf<PhotoItem>()
         val visited = HashSet<String>()
         fun walk(directory: File) {
@@ -396,14 +413,17 @@ class GalleryRepository(private val context: Context) {
                     walk(child)
                 } else if (child.isFile && child.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS) {
                     val absolute = runCatchingPreservingCancellation { child.canonicalPath }.getOrNull() ?: child.absolutePath
-                    val (width, height) = imageDimensions(child)
                     val modified = child.lastModified()
+                    val length = child.length()
+                    val before = previous[absolute]
+                    // unchanged files reuse the cached size so a rescan does not reopen every image
+                    val (width, height) = if (before != null && before.modifiedAtMillis == modified && before.sizeBytes == length && before.width > 0 && before.height > 0) before.width to before.height else imageDimensions(child)
                     found += PhotoItem(
                         id = photoId(child), path = absolute,
                         displayName = child.nameWithoutExtension,
                         album = child.parentFile?.name.orEmpty(), albumPath = child.parentFile?.canonicalPath.orEmpty(),
                         dateTakenMillis = dateTakenByPath[absolute] ?: modified,
-                        sizeBytes = child.length(), width = width, height = height,
+                        sizeBytes = length, width = width, height = height,
                         modifiedAtMillis = modified, extension = child.extension,
                     )
                 }

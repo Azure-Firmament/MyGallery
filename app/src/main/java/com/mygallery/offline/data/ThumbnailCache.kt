@@ -1,0 +1,64 @@
+package com.mygallery.offline.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+/** Small JPEG thumbnails kept on disk so the grid does not have to decode full-size photos on every launch. */
+object ThumbnailCache {
+    private const val MAX_SIDE = 420
+
+    private fun dir(context: Context): File = File(context.applicationContext.cacheDir, "thumbs").also { it.mkdirs() }
+
+    fun fileFor(context: Context, item: PhotoItem): File {
+        val digest = MessageDigest.getInstance("MD5").digest("${item.path}|${item.modifiedAtMillis}|${item.sizeBytes}".toByteArray())
+        return File(dir(context), digest.joinToString("") { "%02x".format(it) } + ".jpg")
+    }
+
+    /** The thumbnail if it already exists, otherwise the original photo. */
+    fun modelFor(context: Context, item: PhotoItem): File {
+        val thumb = fileFor(context, item)
+        return if (thumb.length() > 0L) thumb else File(item.path)
+    }
+
+    fun generate(context: Context, item: PhotoItem): Boolean {
+        try {
+            val out = fileFor(context, item)
+            if (out.length() > 0L) return true
+            val source = File(item.path)
+            if (!source.isFile) return false
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(source.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+            val decoded = BitmapFactory.decodeFile(source.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return false
+            val scale = MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height)
+            val matrix = Matrix()
+            if (scale < 1f) matrix.postScale(scale, scale)
+            when (ExifInterface(source.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                2 -> matrix.postScale(-1f, 1f)
+                3 -> matrix.postRotate(180f)
+                4 -> matrix.postScale(1f, -1f)
+                5 -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+                6 -> matrix.postRotate(90f)
+                7 -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+                8 -> matrix.postRotate(270f)
+            }
+            val result = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            val tmp = File(out.parentFile, out.name + ".tmp")
+            FileOutputStream(tmp).use { result.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+            tmp.renameTo(out)
+            if (result !== decoded) result.recycle()
+            decoded.recycle()
+            return true
+        } catch (_: Throwable) {
+            return false
+        }
+    }
+}

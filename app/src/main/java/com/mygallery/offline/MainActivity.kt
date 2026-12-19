@@ -182,6 +182,12 @@ private val Danger = Color(0xFFFF6B60)
 
 private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY }
 private data class PhotoGroup(val title: String, val photos: List<PhotoItem>)
+
+private class GlideSelection {
+    var anchor = -1
+    var base: Set<String> = emptySet()
+    val applied = HashSet<String>()
+}
 private data class AlbumEntry(val id: String, val name: String, val path: String, val photos: List<PhotoItem>, val other: Boolean = false, val mosaicAlbums: List<AlbumEntry> = emptyList(), val mosaicAlbumCount: Int = 0)
 
 @androidx.compose.runtime.Stable
@@ -350,6 +356,20 @@ private fun GalleryApp() {
         if (photos.isEmpty()) {
             val cached = repository.cachedPhotos()
             if (photos.isEmpty() && cached.isNotEmpty()) photos = cached
+        }
+    }
+    LaunchedEffect(photos) {
+        withContext(Dispatchers.IO) {
+            val oldPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            try {
+                for (item in photos) {
+                    com.mygallery.offline.data.ThumbnailCache.generate(context, item)
+                    kotlinx.coroutines.yield()
+                }
+            } finally {
+                android.os.Process.setThreadPriority(oldPriority)
+            }
         }
     }
     LaunchedEffect(resumeTick, refreshTick, permissionRefresh) {
@@ -1055,7 +1075,7 @@ private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundatio
         val activeColor = if (collapsedLook) Color(0xFF168CF0) else textColor
         fun headingModifier(isAlbums: Boolean): Modifier {
             val expandedX = if (isAlbums) 142.dp else 29.2.dp
-            val collapsedX = if (isAlbums) w * .527f else w * .282f
+            val collapsedX = (if (isAlbums) w * .527f else w * .282f) - 28.dp
             return Modifier.offset {
                 val p = collapse()
                 val x = expandedX + (collapsedX - expandedX) * p
@@ -1160,31 +1180,57 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
     }
     val state = externalState ?: rememberLazyGridState()
     val density = LocalDensity.current
-    // touch-and-drag after the long press selects every photo the finger passes over
+    // long press, then glide: selects the whole range from the first photo to the finger and un-selects it again when gliding back
     val tileRects = remember { HashMap<String, Rect>() }
     val photosById = remember(photos) { photos.associateBy { it.id } }
+    val orderedIds = remember(groups) { groups.flatMap { g -> g.photos.map { it.id } } }
+    val indexById = remember(orderedIds) { orderedIds.withIndex().associate { it.value to it.index } }
     var gridRect by remember { mutableStateOf(Rect.Zero) }
     var dragSelecting by remember { mutableStateOf(false) }
     var dragPointer by remember { mutableStateOf(Offset.Zero) }
     var dragSelectEndedAt by remember { mutableLongStateOf(0L) }
+    val glide = remember { GlideSelection() }
     val onLongNow by rememberUpdatedState(onLong)
+    val onTapNow by rememberUpdatedState(onTap)
+    val selectedNow by rememberUpdatedState(selected)
+    val photosByIdNow by rememberUpdatedState(photosById)
+    val orderedNow by rememberUpdatedState(orderedIds)
+    val indexNow by rememberUpdatedState(indexById)
+    val gridRectNow by rememberUpdatedState(gridRect)
+    val photosNow by rememberUpdatedState(photos)
     val hostView = androidx.compose.ui.platform.LocalView.current
     val hostContext = androidx.compose.ui.platform.LocalContext.current
-    val statusTopPx = WindowInsets.statusBars.getTop(density)
+    val gridHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     fun dragOut(): Boolean {
-        val list = photos.filter { it.id in selected }
+        val list = photosNow.filter { it.id in selectedNow }
         if (list.isEmpty()) return false
-        dragSelecting = false
         return startPhotoDrag(hostView, hostContext, list)
     }
     val trackedBounds: (String, Rect?) -> Unit = { id, rect ->
         if (rect == null) tileRects.remove(id) else tileRects[id] = rect
         onTileBounds(id, rect)
     }
-    fun selectUnderFinger() {
-        val id = tileRects.entries.firstOrNull { it.value.contains(dragPointer) }?.key ?: return
-        val item = photosById[id] ?: return
-        if (id !in selected) onLongNow(item)
+    fun updateGlide() {
+        if (glide.anchor < 0) return
+        val p = dragPointer
+        var target = -1
+        var bestD = Float.MAX_VALUE
+        for ((id, r) in tileRects) {
+            val idx = indexNow[id] ?: continue
+            if (r.contains(p)) { target = idx; break }
+            val d = (r.center - p).getDistanceSquared()
+            if (d < bestD) { bestD = d; target = idx }
+        }
+        if (target < 0) return
+        val ids = orderedNow
+        val lo = minOf(glide.anchor, target)
+        val hi = minOf(maxOf(glide.anchor, target), ids.lastIndex)
+        val want = HashSet<String>()
+        for (i in lo..hi) { val id = ids[i]; if (id !in glide.base) want.add(id) }
+        for (id in want) if (id !in glide.applied) photosByIdNow[id]?.let { onLongNow(it) }
+        for (id in glide.applied.toList()) if (id !in want) photosByIdNow[id]?.let { onTapNow(it) }
+        glide.applied.clear()
+        glide.applied.addAll(want)
     }
     LaunchedEffect(dragSelecting) {
         while (dragSelecting) {
@@ -1196,10 +1242,8 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
                 y > gridRect.bottom - edge -> (y - (gridRect.bottom - edge)) / edge * 22f
                 else -> 0f
             }
-            if (speed != 0f) {
-                state.scrollBy(speed)
-                selectUnderFinger()
-            }
+            if (speed != 0f) state.scrollBy(speed)
+            updateGlide()
             delay(16)
         }
     }
@@ -1219,7 +1263,52 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
         columns = GridCells.Fixed(columns),
         state = state,
         userScrollEnabled = !pinching,
-        modifier = Modifier.fillMaxSize().onGloballyPositioned { gridRect = it.boundsInRoot() }.pointerInput(selectionMode) {
+        modifier = Modifier.fillMaxSize().onGloballyPositioned { gridRect = it.boundsInRoot() }.pointerInput(Unit) {
+            awaitEachGesture {
+                val pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
+                val rootDown = gridRectNow.topLeft + down.position
+                val hitId = tileRects.entries.firstOrNull { it.value.contains(rootDown) }?.key ?: return@awaitEachGesture
+                val slop = viewConfiguration.touchSlop
+                val early = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    var outcome = 0
+                    while (outcome == 0) {
+                        val event = awaitPointerEvent(pass)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || event.changes.count { it.pressed } > 1) outcome = 1
+                        else if (!change.pressed) outcome = 1
+                        else if ((change.position - down.position).getDistance() > slop) outcome = 1
+                    }
+                    outcome
+                }
+                if (early != null) return@awaitEachGesture
+                val item = photosByIdNow[hitId] ?: return@awaitEachGesture
+                if (hitId in selectedNow) {
+                    // an already selected photo: pick the selection up and drag it into another app
+                    dragOut()
+                    return@awaitEachGesture
+                }
+                gridHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                onLongNow(item)
+                glide.anchor = indexNow[hitId] ?: -1
+                glide.base = HashSet(selectedNow)
+                glide.applied.clear()
+                dragPointer = rootDown
+                dragSelecting = true
+                do {
+                    val event = awaitPointerEvent(pass)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change != null) {
+                        change.consume()
+                        dragPointer = gridRectNow.topLeft + change.position
+                        updateGlide()
+                    }
+                } while (change != null && change.pressed)
+                dragSelecting = false
+                dragSelectEndedAt = System.currentTimeMillis()
+                glide.anchor = -1
+            }
+        }.pointerInput(selectionMode) {
             // Must return BEFORE awaitEachGesture: an awaitEachGesture block that returns without
             // suspending is re-run forever on the main thread (freeze, then ANR/crash).
             if (selectionMode) return@pointerInput
@@ -1297,30 +1386,21 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
                 }
             }
             items(group.photos, key = { it.id }, contentType = { "photo" }) { item ->
-                PhotoTile(item, selected = item.id in selected, showCheckbox = selectionMode, hidden = item.id in hiddenIds, accent = accent, onBounds = trackedBounds, onClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L && System.currentTimeMillis() - dragSelectEndedAt >= 350L) onTap(item) }, onLongClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L) onLong(item) },
-                    onDragOut = { dragOut() }, onDragStart = { dragPointer = it; dragSelecting = true; selectUnderFinger() },
-                    onDragMove = { dragPointer = it; if (it.y < statusTopPx + 12f || it.x < -8f || it.y < -8f || it.x > hostView.width + 8f || it.y > hostView.height + 8f) dragOut() else selectUnderFinger() },
-                    onDragEnd = { dragSelecting = false; dragSelectEndedAt = System.currentTimeMillis() })
+                PhotoTile(item, selected = item.id in selected, showCheckbox = selectionMode, hidden = item.id in hiddenIds, accent = accent, onBounds = trackedBounds, onClick = { if (System.currentTimeMillis() - pinchEndedAt >= 400L && System.currentTimeMillis() - dragSelectEndedAt >= 350L) onTap(item) }, onLongClick = {})
             }
         }
     }
 }
 
 @Composable
-private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean, hidden: Boolean, accent: Color, onBounds: (String, Rect?) -> Unit, onClick: () -> Unit, onLongClick: () -> Unit, onDragStart: (Offset) -> Unit = {}, onDragMove: (Offset) -> Unit = {}, onDragEnd: () -> Unit = {}, onDragOut: () -> Boolean = { false }) {
-    val originRef = remember { arrayOf(Offset.Zero) }
+private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean, hidden: Boolean, accent: Color, onBounds: (String, Rect?) -> Unit, onClick: () -> Unit, onLongClick: () -> Unit) {
     val scale by animateFloatAsState(if (selected) .86f else 1f, label = "tile-scale")
+    val thumbContext = androidx.compose.ui.platform.LocalContext.current
+    val model = remember(item.id, item.modifiedAtMillis) { com.mygallery.offline.data.ThumbnailCache.modelFor(thumbContext, item) }
     DisposableEffect(item.id) { onDispose { onBounds(item.id, null) } }
-    Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick).onGloballyPositioned { originRef[0] = it.positionInRoot(); onBounds(item.id, it.boundsInRoot()) }.pointerInput(item.id) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = { pos -> if (!(selected && showCheckbox && onDragOut())) { onLongClick(); onDragStart(originRef[0] + pos) } },
-            onDrag = { change, _ -> change.consume(); onDragMove(originRef[0] + change.position) },
-            onDragEnd = { onDragEnd() },
-            onDragCancel = { onDragEnd() },
-        )
-    }, contentAlignment = Alignment.Center) {
+    Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick).onGloballyPositioned { onBounds(item.id, it.boundsInRoot()) }, contentAlignment = Alignment.Center) {
         if (!hidden) {
-            AsyncImage(model = File(item.path), contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
+            AsyncImage(model = model, contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
             if (showCheckbox) {
                 Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(RoundedCornerShape(5.dp)).border(2.dp, Color.White, RoundedCornerShape(5.dp)).background(if (selected) accent else Color.Transparent), contentAlignment = Alignment.Center) {
                     if (selected) Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(16.dp))
@@ -1683,14 +1763,16 @@ private fun AlbumsBoard(
             listOf(0 to dockCells, 1 to moreCells).forEach { (zone, cells) ->
                 cells.forEachIndexed { i, c ->
                     val e = c.entry
-                    if (e != null) key(c.key) {
-                        val target = geo.pos(zone, i)
-                        BoardTile(
-                            entry = e, target = IntOffset(target.x.roundToInt(), target.y.roundToInt()), moveSpec = moveSpec,
-                            wDp = cellWdp, hDp = cellHdp, lifted = armedId == e.id,
-                            selected = e.path in selected, showCheckbox = selectedMode && c.fixed == 0,
-                            textColor = textColor, muted = muted, accent = accent,
-                        )
+                    key(c.key) {
+                        if (e != null) {
+                            val target = geo.pos(zone, i)
+                            BoardTile(
+                                entry = e, target = IntOffset(target.x.roundToInt(), target.y.roundToInt()), moveSpec = moveSpec,
+                                wDp = cellWdp, hDp = cellHdp, lifted = armedId == e.id,
+                                selected = e.path in selected, showCheckbox = selectedMode && c.fixed == 0,
+                                textColor = textColor, muted = muted, accent = accent,
+                            )
+                        }
                     }
                 }
             }
@@ -1743,6 +1825,7 @@ private fun AlbumTile(entry: AlbumEntry, selected: Boolean, showCheckbox: Boolea
 
 @Composable
 private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Boolean, lifted: Boolean, textColor: Color, muted: Color, accent: Color) {
+    val coverContext = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).then(if (lifted) Modifier.shadow(10.dp, RoundedCornerShape(14.dp)) else Modifier).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1A1A)), contentAlignment = Alignment.Center) {
             if (entry.id == "__OTHER__") {
@@ -1752,14 +1835,14 @@ private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Bo
                         repeat(2) { col ->
                             val cover = mosaic.getOrNull(row * 2 + col)
                             Box(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                if (cover != null) AsyncImage(model = File(cover.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                if (cover != null) AsyncImage(model = remember(cover.id) { com.mygallery.offline.data.ThumbnailCache.modelFor(coverContext, cover) }, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             }
                         }
                     } }
                 }
             } else {
                 val cover = entry.photos.firstOrNull()
-                if (cover != null) AsyncImage(model = File(cover.path), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                if (cover != null) AsyncImage(model = remember(cover.id) { com.mygallery.offline.data.ThumbnailCache.modelFor(coverContext, cover) }, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Icon(Icons.Outlined.Folder, null, tint = muted, modifier = Modifier.size(38.dp))
             }
             if (selected) Box(Modifier.fillMaxSize().border(3.dp, accent, RoundedCornerShape(14.dp)))

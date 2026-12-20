@@ -1450,7 +1450,8 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
     DisposableEffect(item.id) { onDispose { onBounds(item.id, null) } }
     Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick).onGloballyPositioned { onBounds(item.id, it.boundsInRoot()) }, contentAlignment = Alignment.Center) {
         if (!hidden) {
-            AsyncImage(model = model, contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
+            val bigAnimated = com.mygallery.offline.data.MediaTypes.isAnimated(item.extension) && item.sizeBytes > 8L * 1024 * 1024
+            AsyncImage(model = if (bigAnimated) remember(item.id) { staticFrameRequest(thumbContext, File(item.path)) } else model, contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
             if (isVideo) Box(Modifier.align(Alignment.Center).size(30.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
             }
@@ -1955,6 +1956,154 @@ private fun SheetRow(label: String, checked: Boolean = false, accent: Color = Ma
     }
 }
 
+/** Frame decoded with BitmapFactory only, so large GIF/WebP files never start an animation or decode every frame. */
+private fun staticFrameRequest(context: android.content.Context, file: File): coil.request.ImageRequest =
+    coil.request.ImageRequest.Builder(context).data(file).decoderFactory(coil.decode.BitmapFactoryDecoder.Factory()).build()
+
+@Composable
+private fun ViewerStrip(photos: List<PhotoItem>, index: Int, onIndex: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val last = photos.lastIndex
+    val dpPx = density.density
+    val stridePx = 27f * dpPx
+    val decay = androidx.compose.animation.rememberSplineBasedDecay<Float>()
+    var pos by remember { mutableFloatStateOf(index.toFloat()) }
+    var speed by remember { mutableFloatStateOf(0f) }
+    var touching by remember { mutableStateOf(false) }
+    var lastMoveMs by remember { mutableLongStateOf(0L) }
+    var flingJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val indexNow by rememberUpdatedState(index)
+    val onIndexNow by rememberUpdatedState(onIndex)
+    val lastNow by rememberUpdatedState(last)
+
+    // follows changes made elsewhere (swiping the big photo, deleting, ...)
+    LaunchedEffect(index) {
+        if (!touching && flingJob?.isActive != true && pos.roundToInt() != index) {
+            androidx.compose.animation.core.animate(pos, index.toFloat(), 0f, tween(240, easing = androidx.compose.animation.core.CubicBezierEasing(.2f, .8f, .2f, 1f))) { v, _ -> pos = v }
+        }
+    }
+    // the photo under the middle opens as you slide, but not while the strip is moving fast (that would load a photo per frame)
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { pos.roundToInt().coerceIn(0, lastNow.coerceAtLeast(0)) to (speed < 7f) }
+            .collect { (i, calm) -> if (calm && i != indexNow && i in 0..lastNow) onIndexNow(i) }
+    }
+    LaunchedEffect(touching) {
+        while (touching) {
+            kotlinx.coroutines.delay(60)
+            if (System.currentTimeMillis() - lastMoveMs > 100L) speed = 0f
+        }
+    }
+    val windowStart by remember { derivedStateOf { (pos.roundToInt() - 14).coerceAtLeast(0) } }
+    val windowEnd by remember { derivedStateOf { (pos.roundToInt() + 14).coerceAtMost(lastNow.coerceAtLeast(0)) } }
+    val thumbHeight = 42f * dpPx
+    val baseWidth = 26f * dpPx
+    val roomPx = 13f * dpPx
+    fun openWidth(item: PhotoItem): Float {
+        val aspect = if (item.width > 0 && item.height > 0) item.width.toFloat() / item.height else if (item.isVideo) 16f / 9f else 1f
+        return (thumbHeight * aspect).coerceIn(baseWidth, 96f * dpPx)
+    }
+    androidx.compose.ui.layout.Layout(
+        modifier = modifier.clipToBounds().pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                flingJob?.cancel()
+                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                var dragged = false
+                touching = true
+                do {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!dragged && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) dragged = true
+                    if (dragged) {
+                        change.consume()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        pos = (pos - change.positionChange().x / stridePx).coerceIn(0f, lastNow.toFloat().coerceAtLeast(0f))
+                        speed = kotlin.math.abs(tracker.calculateVelocity().x) / stridePx
+                        lastMoveMs = System.currentTimeMillis()
+                    }
+                } while (change.pressed)
+                touching = false
+                if (dragged) {
+                    val velocity = -tracker.calculateVelocity().x / stridePx
+                    flingJob = scope.launch {
+                        val start = pos
+                        val target = decay.calculateTargetValue(start, velocity).roundToInt().coerceIn(0, lastNow.coerceAtLeast(0)).toFloat()
+                        androidx.compose.animation.core.animate(start, target, velocity, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 110f)) { v, vel ->
+                            pos = v
+                            speed = kotlin.math.abs(vel)
+                        }
+                        speed = 0f
+                        if (target.roundToInt() != indexNow) onIndexNow(target.roundToInt())
+                    }
+                }
+            }
+        },
+        content = {
+            for (i in windowStart..windowEnd) {
+                val item = photos.getOrNull(i) ?: continue
+                key(item.id) {
+                    val imageWidth = openWidth(item)
+                    StripThumb(item, with(density) { imageWidth.toDp() }, onClick = {
+                        flingJob?.cancel()
+                        flingJob = scope.launch {
+                            androidx.compose.animation.core.animate(pos, i.toFloat(), 0f, tween(220)) { v, _ -> pos = v }
+                        }
+                        if (i != indexNow) onIndexNow(i)
+                    })
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        if (measurables.isEmpty()) return@Layout layout(constraints.maxWidth, (48f * dpPx).roundToInt()) {}
+        val p = pos
+        val first = windowStart
+        val count = measurables.size
+        val widths = FloatArray(count)
+        val weights = FloatArray(count)
+        val lefts = FloatArray(count)
+        var cursor = 0f
+        for (k in 0 until count) {
+            val i = first + k
+            val w = (1f - kotlin.math.abs(i - p)).coerceIn(0f, 1f)
+            weights[k] = w
+            val open = photos.getOrNull(i)?.let { openWidth(it) } ?: baseWidth
+            widths[k] = baseWidth + (open - baseWidth) * w
+            lefts[k] = cursor + roomPx * w
+            // webview: thumbnails have a 1px right margin, the open one has 13px on both sides
+            cursor += roomPx * w + widths[k] + (1f * dpPx + (roomPx - 1f * dpPx) * w)
+        }
+        fun centerOf(k: Int) = lefts[k] + widths[k] / 2f
+        val fl = kotlin.math.floor(p).toInt().coerceIn(first, first + count - 1)
+        val cl = (fl + 1).coerceAtMost(first + count - 1)
+        val frac = (p - fl).coerceIn(0f, 1f)
+        val middle = if (count == 0) 0f else centerOf(fl - first) + (centerOf(cl - first) - centerOf(fl - first)) * frac
+        val shift = constraints.maxWidth / 2f - middle
+        val placeables = measurables.mapIndexed { k, m -> m.measure(androidx.compose.ui.unit.Constraints.fixed(widths[k].roundToInt().coerceAtLeast(1), thumbHeight.roundToInt())) }
+        layout(constraints.maxWidth, (48f * dpPx).roundToInt()) {
+            placeables.forEachIndexed { k, placeable -> placeable.placeRelative((shift + lefts[k]).roundToInt(), (3f * dpPx).roundToInt()) }
+        }
+    }
+}
+
+@Composable
+private fun StripThumb(item: PhotoItem, imageWidth: Dp, onClick: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val density = LocalDensity.current
+    val request = remember(item.id, imageWidth) {
+        val file = if (item.isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(context, item).takeIf { it.length() > 0L }
+        else com.mygallery.offline.data.ThumbnailCache.modelFor(context, item)
+        file?.let {
+            coil.request.ImageRequest.Builder(context).data(it)
+                .size(coil.size.Size(with(density) { imageWidth.roundToPx() }, with(density) { 42.dp.roundToPx() }))
+                .decoderFactory(coil.decode.BitmapFactoryDecoder.Factory()).build()
+        }
+    }
+    Box(Modifier.clipToBounds().background(Color(0xFF1A1A1A)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        if (request != null) AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.requiredSize(imageWidth, 42.dp))
+    }
+}
+
 @Composable
 private fun ViewerScreen(
     photos: List<PhotoItem>, index: Int, showInfo: Boolean, zoom: Float, hidden: Boolean,
@@ -1992,21 +2141,7 @@ private fun ViewerScreen(
     var pan by remember(item.id) { mutableStateOf(Offset.Zero) }
     var zoomLocal by remember(item.id) { mutableFloatStateOf(1f) }
     val zoomed by remember(item.id) { derivedStateOf { zoomLocal > 1.01f } }
-    val stripState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = index)
     val gestureScope = rememberCoroutineScope()
-    val stripFling = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(stripState)
-    val stripIndexNow by rememberUpdatedState(index)
-    val stripOnIndex by rememberUpdatedState(onIndex)
-    var stripProgrammatic by remember { mutableStateOf(false) }
-    val stripStridePx = with(LocalDensity.current) { 27.dp.toPx() }
-    fun stripCenterIndex(): Int {
-        val steps = stripState.firstVisibleItemIndex + kotlin.math.round(stripState.firstVisibleItemScrollOffset / stripStridePx).toInt()
-        return steps.coerceIn(0, photos.lastIndex)
-    }
-    LaunchedEffect(stripState) {
-        androidx.compose.runtime.snapshotFlow { if (stripState.isScrollInProgress && !stripProgrammatic) stripCenterIndex() else -1 }
-            .collect { center -> if (center >= 0 && center != stripIndexNow) stripOnIndex(center) }
-    }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val viewportWidth = maxWidth
         val viewportHeight = maxHeight
@@ -2166,8 +2301,14 @@ private fun ViewerScreen(
                             val frame = videoThumb
                             if (frame != null) AsyncImage(model = frame, contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                         } else {
-                            if (isCurrent) AsyncImage(model = lowRes, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                            AsyncImage(model = File(layerItem.path), contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            val animatedType = com.mygallery.offline.data.MediaTypes.isAnimated(layerItem.extension)
+                            if (isCurrent && !animatedType) AsyncImage(model = lowRes, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            AsyncImage(
+                                model = if (animatedType) remember(layerItem.id) { staticFrameRequest(layerContext, File(layerItem.path)) } else File(layerItem.path),
+                                contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                            )
+                            // only the open GIF/WebP animates, on top of its still frame
+                            if (isCurrent && animatedType) AsyncImage(model = File(layerItem.path), contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                         }
                     }
                 }
@@ -2225,31 +2366,7 @@ private fun ViewerScreen(
         }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.BottomCenter)) {
             Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 6.dp)) {
-                // the strip is centred on the current photo every time it appears and whenever the photo changes without the strip being touched
-                LaunchedEffect(Unit) { stripState.scrollToItem(index) }
-                LaunchedEffect(index) {
-                    if (!stripState.isScrollInProgress || stripCenterIndex() != index) {
-                        stripProgrammatic = true
-                        try {
-                            if (kotlin.math.abs(index - stripCenterIndex()) > 6) stripState.scrollToItem(index) else stripState.animateScrollToItem(index)
-                        } finally { stripProgrammatic = false }
-                    }
-                }
-                BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp)) {
-                androidx.compose.foundation.lazy.LazyRow(
-                    state = stripState, modifier = Modifier.fillMaxSize(), flingBehavior = stripFling,
-                    contentPadding = PaddingValues(horizontal = (maxWidth - 26.dp) / 2),
-                    horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    items(photos.size, key = { photos[it].id }) { ix ->
-                        val stripContext = androidx.compose.ui.platform.LocalContext.current
-                        AsyncImage(model = remember(photos[ix].id) { com.mygallery.offline.data.ThumbnailCache.modelFor(stripContext, photos[ix]) }, contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(width = 26.dp, height = 42.dp).clip(RoundedCornerShape(3.dp))
-                                .then(if (ix == index) Modifier.border(2.dp, Color.White, RoundedCornerShape(3.dp)) else Modifier.graphicsLayer { alpha = .7f })
-                                .clickable { onIndex(ix) })
-                    }
-                }
-                }
+                ViewerStrip(photos, index, onIndex, Modifier.fillMaxWidth().height(48.dp))
                 Row(Modifier.fillMaxWidth().height(60.dp).padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     if (item.isTrashed) {
                         ViewerAction("Restore", Icons.Outlined.Restore, onRestore, onBounds = onRestoreTargetBounds, pulse = pulse)

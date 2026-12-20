@@ -41,6 +41,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -144,6 +145,7 @@ import com.mygallery.offline.data.GalleryPrefs
 import com.mygallery.offline.data.GalleryRepository
 import com.mygallery.offline.data.GalleryTheme
 import com.mygallery.offline.data.PhotoItem
+import com.mygallery.offline.data.isVideo
 import com.mygallery.offline.data.BinPurgeWorker
 import com.mygallery.offline.ui.BrandSplash
 import com.mygallery.offline.ui.DeleteAnimationHost
@@ -212,6 +214,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(this).components {
+                if (android.os.Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
+            }.build(),
+        )
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -490,12 +497,13 @@ private fun GalleryApp() {
                 android.util.Log.d("GalleryAnimation", "prepare kind=$kind photo=${item.id} start=$start target=$targetRect")
                 if (start != null) {
                     val bitmap = withContext(Dispatchers.IO) {
+                        val sourcePath = if (item.isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(context, item).path else item.path
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(item.path, bounds)
+                        BitmapFactory.decodeFile(sourcePath, bounds)
                         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
                             var sample = 1
                             while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 384) sample *= 2
-                            BitmapFactory.decodeFile(item.path, BitmapFactory.Options().apply { inSampleSize = sample })
+                            BitmapFactory.decodeFile(sourcePath, BitmapFactory.Options().apply { inSampleSize = sample })
                         }
                     }
                     android.util.Log.d("GalleryAnimation", "bitmap photo=${item.id} result=${bitmap?.width}x${bitmap?.height}")
@@ -1251,18 +1259,25 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
         glide.applied.addAll(want)
     }
     LaunchedEffect(dragSelecting) {
+        var velocity = 0f
+        var last = withFrameNanos { it }
         while (dragSelecting) {
+            val now = withFrameNanos { it }
+            val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, .05f)
+            last = now
             val y = dragPointer.y
-            val edge = with(density) { 96.dp.toPx() }
+            val edge = with(density) { 110.dp.toPx() }
             val top = gridRect.top + with(density) { topSpacer.toPx() }
-            val speed = when {
-                y < top + edge * .5f -> -(top + edge * .5f - y) / (edge * .5f) * 22f
-                y > gridRect.bottom - edge -> (y - (gridRect.bottom - edge)) / edge * 22f
+            val maxSpeed = with(density) { 900.dp.toPx() }
+            val target = when {
+                y < top + edge * .5f -> -Math.pow(((top + edge * .5f - y) / (edge * .5f)).coerceIn(0f, 1f).toDouble(), 1.6).toFloat() * maxSpeed
+                y > gridRect.bottom - edge -> Math.pow(((y - (gridRect.bottom - edge)) / edge).coerceIn(0f, 1f).toDouble(), 1.6).toFloat() * maxSpeed
                 else -> 0f
             }
-            if (speed != 0f && glide.ready && glide.moved) state.scrollBy(speed)
+            // ease towards the target speed instead of jumping to it
+            velocity += (target - velocity) * (1f - kotlin.math.exp(-10f * dt))
+            if (kotlin.math.abs(velocity) > 2f && glide.ready && glide.moved) state.scrollBy(velocity * dt)
             updateGlide()
-            delay(16)
         }
     }
     var pinchRaw by remember { mutableFloatStateOf(columns.toFloat()) }
@@ -1421,11 +1436,24 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
 private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean, hidden: Boolean, accent: Color, onBounds: (String, Rect?) -> Unit, onClick: () -> Unit, onLongClick: () -> Unit) {
     val scale by animateFloatAsState(if (selected) .86f else 1f, label = "tile-scale")
     val thumbContext = androidx.compose.ui.platform.LocalContext.current
-    val model = remember(item.id, item.modifiedAtMillis) { com.mygallery.offline.data.ThumbnailCache.modelFor(thumbContext, item) }
+    val isVideo = item.isVideo
+    val initialModel = remember(item.id, item.modifiedAtMillis) {
+        if (isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(thumbContext, item).takeIf { it.length() > 0L }
+        else com.mygallery.offline.data.ThumbnailCache.modelFor(thumbContext, item)
+    }
+    val model by produceState<File?>(initialModel, item.id, item.modifiedAtMillis) {
+        if (isVideo && value == null) value = withContext(Dispatchers.IO) {
+            com.mygallery.offline.data.ThumbnailCache.generate(thumbContext, item)
+            com.mygallery.offline.data.ThumbnailCache.fileFor(thumbContext, item).takeIf { it.length() > 0L }
+        }
+    }
     DisposableEffect(item.id) { onDispose { onBounds(item.id, null) } }
     Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick).onGloballyPositioned { onBounds(item.id, it.boundsInRoot()) }, contentAlignment = Alignment.Center) {
         if (!hidden) {
             AsyncImage(model = model, contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
+            if (isVideo) Box(Modifier.align(Alignment.Center).size(30.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
             if (showCheckbox) {
                 Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(RoundedCornerShape(5.dp)).border(2.dp, Color.White, RoundedCornerShape(5.dp)).background(if (selected) accent else Color.Transparent), contentAlignment = Alignment.Center) {
                     if (selected) Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(16.dp))
@@ -1939,7 +1967,7 @@ private fun ViewerScreen(
     DisposableEffect(item.id) { onDispose { onPhotoBounds(null); onDeleteTargetBounds(null); onRestoreTargetBounds(null) } }
     var imageMetadata by remember(item.id) { mutableStateOf<ImageMetadata?>(null) }
     LaunchedEffect(item.id) {
-        imageMetadata = withContext(Dispatchers.IO) { loadImageMetadata(item.path) }
+        imageMetadata = if (item.isVideo) null else withContext(Dispatchers.IO) { loadImageMetadata(item.path) }
     }
     var dragAmount by remember(item.id) { mutableFloatStateOf(0f) }
     var barsVisible by remember { mutableStateOf(true) }
@@ -1962,17 +1990,18 @@ private fun ViewerScreen(
         }
     }
     var pan by remember(item.id) { mutableStateOf(Offset.Zero) }
+    var zoomLocal by remember(item.id) { mutableFloatStateOf(1f) }
+    val zoomed by remember(item.id) { derivedStateOf { zoomLocal > 1.01f } }
     val stripState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = index)
     val gestureScope = rememberCoroutineScope()
-    val currentZoom = rememberUpdatedState(zoom)
     val stripFling = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(stripState)
     val stripIndexNow by rememberUpdatedState(index)
     val stripOnIndex by rememberUpdatedState(onIndex)
     var stripProgrammatic by remember { mutableStateOf(false) }
+    val stripStridePx = with(LocalDensity.current) { 27.dp.toPx() }
     fun stripCenterIndex(): Int {
-        val info = stripState.layoutInfo
-        val center = info.viewportSize.width / 2
-        return info.visibleItemsInfo.minByOrNull { kotlin.math.abs(it.offset + it.size / 2 - center) }?.index ?: stripIndexNow
+        val steps = stripState.firstVisibleItemIndex + kotlin.math.round(stripState.firstVisibleItemScrollOffset / stripStridePx).toInt()
+        return steps.coerceIn(0, photos.lastIndex)
     }
     LaunchedEffect(stripState) {
         androidx.compose.runtime.snapshotFlow { if (stripState.isScrollInProgress && !stripProgrammatic) stripCenterIndex() else -1 }
@@ -1988,20 +2017,14 @@ private fun ViewerScreen(
         val fittedWidthPx = if (imageAspect >= viewportAspect) viewportWidthPx else viewportHeightPx * imageAspect
         val fittedHeightPx = if (imageAspect >= viewportAspect) viewportWidthPx / imageAspect else viewportHeightPx
         val itemSidePadding = ((viewportWidth - 52.dp) / 2).coerceAtLeast(0.dp)
-        if (!hidden) AsyncImage(
-            model = File(item.path), contentDescription = item.displayName, contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize()
-                .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y + dismissY }
-                .onGloballyPositioned { coordinates ->
-                    val visualBounds = coordinates.boundsInRoot()
-                    val width = fittedWidthPx * zoom
-                    val height = fittedHeightPx * zoom
-                    onPhotoBounds(Rect(visualBounds.center.x - width / 2f, visualBounds.center.y - height / 2f, visualBounds.center.x + width / 2f, visualBounds.center.y + height / 2f))
-                }
+        // pages around the current photo are loaded ahead of time and swapped by visibility, so swiping never shows a blank frame
+        Box(
+            Modifier.fillMaxSize()
                 .pointerInput(item.id, viewportWidth, viewportHeight) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         flingJob?.cancel()
+                        if (item.isVideo) return@awaitEachGesture
                         val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                         var zoomAcc = 1f
                         var panAcc = Offset.Zero
@@ -2020,11 +2043,11 @@ private fun ViewerScreen(
                             }
                             if (pastSlop) {
                                 val centroid = event.calculateCentroid(useCurrent = false)
-                                val current = currentZoom.value
+                                val current = zoomLocal
                                 if (zoomChange != 1f || (current > 1f && panChange != Offset.Zero)) {
                                     val next = (current * zoomChange).coerceIn(1f, 5f)
                                     if (next <= 1f) {
-                                        onZoom(1f)
+                                        zoomLocal = 1f
                                         pan = Offset.Zero
                                     } else {
                                         val c = Offset(centroid.x - size.width / 2f, centroid.y - size.height / 2f)
@@ -2034,16 +2057,16 @@ private fun ViewerScreen(
                                         val maxX = ((fittedWidthPx * next - size.width) / 2f).coerceAtLeast(0f)
                                         val maxY = ((fittedHeightPx * next - size.height) / 2f).coerceAtLeast(0f)
                                         pan = Offset(anchored.x.coerceIn(-maxX, maxX), anchored.y.coerceIn(-maxY, maxY))
-                                        onZoom(next)
+                                        zoomLocal = next
                                     }
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                                     event.changes.firstOrNull()?.let { tracker.addPosition(it.uptimeMillis, it.position) }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
-                        val endZoom = currentZoom.value
+                        val endZoom = zoomLocal
                         if (endZoom <= 1.02f) {
-                            onZoom(1f); pan = Offset.Zero
+                            zoomLocal = 1f; pan = Offset.Zero
                         } else if (pastSlop) {
                             val v = tracker.calculateVelocity()
                             val decay = androidx.compose.animation.splineBasedDecay<Float>(this)
@@ -2063,8 +2086,8 @@ private fun ViewerScreen(
                     }
                 }
                 // 15. swipe down closes the viewer like Back
-                .pointerInput(item.id, zoom <= 1.01f) {
-                    if (zoom > 1.01f) return@pointerInput
+                .pointerInput(item.id, !zoomed) {
+                    if (zoomed) return@pointerInput
                     detectVerticalDragGestures(
                         onVerticalDrag = { change, amount -> change.consume(); dismissY = (dismissY + amount).coerceAtLeast(0f) },
                         onDragEnd = {
@@ -2074,10 +2097,10 @@ private fun ViewerScreen(
                         onDragCancel = { gestureScope.launch { androidx.compose.animation.core.animate(dismissY, 0f, animationSpec = tween(180)) { v, _ -> dismissY = v } } },
                     )
                 }
-                .pointerInput(item.id, zoom <= 1.01f) {
-                    if (zoom > 1.01f) return@pointerInput
-                    detectHorizontalDragGestures(onHorizontalDrag = { _, amount -> if (currentZoom.value <= 1.01f) dragAmount += amount }, onDragEnd = {
-                        if (currentZoom.value <= 1.01f) {
+                .pointerInput(item.id, !zoomed) {
+                    if (zoomed) return@pointerInput
+                    detectHorizontalDragGestures(onHorizontalDrag = { _, amount -> if (zoomLocal <= 1.01f) dragAmount += amount }, onDragEnd = {
+                        if (zoomLocal <= 1.01f) {
                             if (dragAmount > 60f) onIndex((index - 1).coerceAtLeast(0))
                             else if (dragAmount < -60f) onIndex((index + 1).coerceAtMost(photos.lastIndex))
                         }
@@ -2089,7 +2112,8 @@ private fun ViewerScreen(
                         onTap = { if (showInfo) onInfo() else barsVisible = !barsVisible },
                         onLongPress = { startPhotoDrag(dragHost, dragContext, listOf(item)) },
                         onDoubleTap = { tap ->
-                            val current = currentZoom.value
+                          if (!item.isVideo) {
+                            val current = zoomLocal
                             val startPan = pan
                             val start = Offset(tap.x - viewportWidthPx / 2f, tap.y - viewportHeightPx / 2f)
                             val targetScale = if (current > 1f) 1f else 2.2f
@@ -2102,14 +2126,56 @@ private fun ViewerScreen(
                             }
                             gestureScope.launch {
                                 androidx.compose.animation.core.animate(0f, 1f, animationSpec = tween(250)) { fraction, _ ->
-                                    onZoom(current + (targetScale - current) * fraction)
+                                    zoomLocal = current + (targetScale - current) * fraction
                                     pan = Offset(startPan.x + (targetOffset.x - startPan.x) * fraction, startPan.y + (targetOffset.y - startPan.y) * fraction)
                                 }
                             }
+                          }
                         },
                     )
                 },
-        )
+        ) {
+            for (ix in (index - 2)..(index + 2)) {
+                val layerItem = photos.getOrNull(ix) ?: continue
+                key(layerItem.id) {
+                    val isCurrent = ix == index
+                    val layerContext = androidx.compose.ui.platform.LocalContext.current
+                    val videoThumb by produceState<File?>(null, layerItem.id) {
+                        if (layerItem.isVideo) value = withContext(Dispatchers.IO) {
+                            com.mygallery.offline.data.ThumbnailCache.generate(layerContext, layerItem)
+                            com.mygallery.offline.data.ThumbnailCache.fileFor(layerContext, layerItem).takeIf { it.length() > 0L }
+                        }
+                    }
+                    val lowRes = remember(layerItem.id) { com.mygallery.offline.data.ThumbnailCache.modelFor(layerContext, layerItem) }
+                    Box(
+                        Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                alpha = if (isCurrent && !hidden) 1f else 0f
+                                if (isCurrent) { scaleX = zoomLocal; scaleY = zoomLocal; translationX = pan.x; translationY = pan.y + dismissY }
+                            }
+                            .then(
+                                if (isCurrent) Modifier.onGloballyPositioned { coordinates ->
+                                    val visualBounds = coordinates.boundsInRoot()
+                                    val width = fittedWidthPx * zoomLocal
+                                    val height = fittedHeightPx * zoomLocal
+                                    onPhotoBounds(Rect(visualBounds.center.x - width / 2f, visualBounds.center.y - height / 2f, visualBounds.center.x + width / 2f, visualBounds.center.y + height / 2f))
+                                } else Modifier,
+                            ),
+                    ) {
+                        if (layerItem.isVideo) {
+                            val frame = videoThumb
+                            if (frame != null) AsyncImage(model = frame, contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                        } else {
+                            if (isCurrent) AsyncImage(model = lowRes, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            AsyncImage(model = File(layerItem.path), contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+            if (item.isVideo && !hidden) Box(Modifier.align(Alignment.Center).size(68.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(42.dp))
+            }
+        }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.TopCenter)) {
             Row(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.statusBars).padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = Color.White) }
@@ -2164,7 +2230,9 @@ private fun ViewerScreen(
                 LaunchedEffect(index) {
                     if (!stripState.isScrollInProgress || stripCenterIndex() != index) {
                         stripProgrammatic = true
-                        try { stripState.animateScrollToItem(index) } finally { stripProgrammatic = false }
+                        try {
+                            if (kotlin.math.abs(index - stripCenterIndex()) > 6) stripState.scrollToItem(index) else stripState.animateScrollToItem(index)
+                        } finally { stripProgrammatic = false }
                     }
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp)) {
@@ -2188,7 +2256,7 @@ private fun ViewerScreen(
                         ViewerAction("Delete", Icons.Outlined.Delete, onDelete, onBounds = onDeleteTargetBounds, pulse = pulse)
                     } else {
                         ViewerAction("Share", Icons.Outlined.Share, onShare)
-                        ViewerAction("Edit", Icons.Outlined.Edit, onEdit)
+                        if (!item.isVideo) ViewerAction("Edit", Icons.Outlined.Edit, onEdit)
                         ViewerAction("Delete", Icons.Outlined.Delete, onDelete, onBounds = onDeleteTargetBounds, pulse = pulse)
                         ViewerAction("More", Icons.Outlined.MoreVert, onMore)
                     }
@@ -2310,8 +2378,9 @@ private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem
     if (photos.isEmpty()) return
     runCatching {
         val uris = photos.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(it.path)) }
-        val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).apply { type = "image/*"; putExtra(Intent.EXTRA_STREAM, uris.first()) }
-        else Intent(Intent.ACTION_SEND_MULTIPLE).apply { type = "image/*"; putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)) }
+        val mime = if (photos.all { it.isVideo }) "video/*" else if (photos.any { it.isVideo }) "*/*" else "image/*"
+        val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_STREAM, uris.first()) }
+        else Intent(Intent.ACTION_SEND_MULTIPLE).apply { type = mime; putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)) }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(intent, "Share photos"))
     }.onFailure { Toast.makeText(context, it.message ?: "Could not share photos", Toast.LENGTH_SHORT).show() }

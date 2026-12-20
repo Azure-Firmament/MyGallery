@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -28,28 +29,46 @@ object ThumbnailCache {
 
     fun generate(context: Context, item: PhotoItem): Boolean {
         try {
+            if (MediaTypes.isAnimated(item.extension)) return false
             val out = fileFor(context, item)
             if (out.length() > 0L) return true
             val source = File(item.path)
             if (!source.isFile) return false
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(source.path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
-            val decoded = BitmapFactory.decodeFile(source.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return false
-            val scale = MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height)
+            var frame: Bitmap? = null
             val matrix = Matrix()
-            if (scale < 1f) matrix.postScale(scale, scale)
-            when (ExifInterface(source.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                2 -> matrix.postScale(-1f, 1f)
-                3 -> matrix.postRotate(180f)
-                4 -> matrix.postScale(1f, -1f)
-                5 -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
-                6 -> matrix.postRotate(90f)
-                7 -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
-                8 -> matrix.postRotate(270f)
+            if (MediaTypes.isVideo(item.extension)) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(source.path)
+                    frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(-1L)
+                } finally {
+                    retriever.release()
+                }
+                val videoFrame = frame ?: return false
+                val scale = MAX_SIDE.toFloat() / maxOf(videoFrame.width, videoFrame.height)
+                if (scale < 1f) matrix.postScale(scale, scale)
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(source.path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+                val imageFrame = BitmapFactory.decodeFile(source.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return false
+                frame = imageFrame
+                val scale = MAX_SIDE.toFloat() / maxOf(imageFrame.width, imageFrame.height)
+                if (scale < 1f) matrix.postScale(scale, scale)
+                when (ExifInterface(source.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    2 -> matrix.postScale(-1f, 1f)
+                    3 -> matrix.postRotate(180f)
+                    4 -> matrix.postScale(1f, -1f)
+                    5 -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+                    6 -> matrix.postRotate(90f)
+                    7 -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+                    8 -> matrix.postRotate(270f)
+                }
             }
+            val decoded = frame ?: return false
             val result = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
             val tmp = File(out.parentFile, out.name + ".tmp")
             FileOutputStream(tmp).use { result.compress(Bitmap.CompressFormat.JPEG, 82, it) }

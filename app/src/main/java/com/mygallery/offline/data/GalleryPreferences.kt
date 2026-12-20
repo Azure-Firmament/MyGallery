@@ -3,6 +3,7 @@ package com.mygallery.offline.data
 import android.content.Context
 import java.io.IOException
 import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -61,6 +62,7 @@ data class GalleryPrefs(
     val manualMoreOrder: List<String> = emptyList(),
     val albumShowInPhotos: Map<String, Boolean> = mapOf(GalleryAlbumIds.CAMERA to true),
     val manuallyAddedOtherAlbumNames: List<String> = emptyList(),
+    val dynamicColors: Boolean = false,
 ) {
     /** Returns the effective setting, including the Camera-only default for previously unseen IDs. */
     fun isAlbumShownInPhotos(albumId: String): Boolean =
@@ -139,6 +141,8 @@ class GalleryPreferencesRepository(context: Context) {
 
     suspend fun setTheme(theme: GalleryTheme) = update { it.copy(theme = theme) }
 
+    suspend fun setDynamicColors(enabled: Boolean) = update { it.copy(dynamicColors = enabled) }
+
     /** Accepts the theme names `dark`, `light`, or `system`; unrecognized values use system. */
     suspend fun setTheme(theme: String) =
         setTheme(GalleryTheme.fromStoredValue(theme))
@@ -193,6 +197,7 @@ private object GalleryPreferenceKeys {
     val manualMoreOrder = stringPreferencesKey("manual_more_order_json")
     val albumShowInPhotos = stringPreferencesKey("album_show_in_photos_json")
     val manuallyAddedOtherAlbumNames = stringPreferencesKey("other_album_names_json")
+    val dynamicColors = booleanPreferencesKey("dynamic_colors")
 }
 
 private fun Preferences.toGalleryPrefs(): GalleryPrefs {
@@ -216,6 +221,7 @@ private fun Preferences.toGalleryPrefs(): GalleryPrefs {
         manuallyAddedOtherAlbumNames = this[GalleryPreferenceKeys.manuallyAddedOtherAlbumNames]
             ?.let(::decodeStringList)
             ?: emptyList(),
+        dynamicColors = this[GalleryPreferenceKeys.dynamicColors] ?: false,
     ).normalized()
 }
 
@@ -228,6 +234,7 @@ private fun MutablePreferences.write(prefs: GalleryPrefs) {
     this[GalleryPreferenceKeys.albumShowInPhotos] = encodeBooleanMap(prefs.albumShowInPhotos)
     this[GalleryPreferenceKeys.manuallyAddedOtherAlbumNames] =
         encodeStringList(prefs.manuallyAddedOtherAlbumNames)
+    this[GalleryPreferenceKeys.dynamicColors] = prefs.dynamicColors
 }
 
 private fun encodeStringList(values: List<String>): String =

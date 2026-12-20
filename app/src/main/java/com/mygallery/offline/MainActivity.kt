@@ -432,7 +432,11 @@ private fun GalleryApp() {
     val surfaceColor = if (dark) DarkSurface else LightSurface
     val textColor = if (dark) DarkText else LightText
     val muted = if (dark) DarkMuted else LightMuted
-    val accent = if (dark) DarkBlue else LightBlue
+    // optional: take the accent colours from the wallpaper (Android 12+), the grays stay the app's own
+    val dynamicScheme = if (android.os.Build.VERSION.SDK_INT >= 31 && prefs.dynamicColors) {
+        if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
+    } else null
+    val accent = dynamicScheme?.primary ?: if (dark) DarkBlue else LightBlue
     SideEffect {
         activity?.window?.let { window ->
             window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -442,7 +446,7 @@ private fun GalleryApp() {
         }
     }
     val line = if (dark) DarkLine else LightLine
-    val scheme = if (dark) darkColorScheme(
+    val baseScheme = if (dark) darkColorScheme(
         primary = accent, onPrimary = Color.Black, background = bg, onBackground = textColor,
         surface = surfaceColor, onSurface = textColor, surfaceVariant = surfaceColor,
         onSurfaceVariant = muted, error = Danger,
@@ -451,6 +455,10 @@ private fun GalleryApp() {
         surface = surfaceColor, onSurface = textColor, surfaceVariant = surfaceColor,
         onSurfaceVariant = muted, error = Color(0xFFD93025),
     )
+    val scheme = dynamicScheme?.copy(
+        background = bg, onBackground = textColor, surface = surfaceColor, onSurface = textColor,
+        surfaceVariant = surfaceColor, onSurfaceVariant = muted,
+    ) ?: baseScheme
 
     var albumEntries by remember { mutableStateOf(emptyList<AlbumEntry>()) }
     LaunchedEffect(photos, prefs.manuallyAddedOtherAlbumNames) {
@@ -763,6 +771,7 @@ private fun GalleryApp() {
                         Page.SETTINGS -> SettingsScreen(
                             prefs = prefs, skipped = skipped, topInset = statusInset + 64.dp, muted = muted, textColor = textColor, accent = accent, line = line,
                             onTheme = { value -> scope.launch { prefRepository.setTheme(value) } },
+                            onDynamicColors = { value -> scope.launch { prefRepository.setDynamicColors(value) } },
                             onColumns = { value -> scope.launch { prefRepository.setColumns(value) } },
                             onBack = { page = Page.PHOTOS },
                             onSkipped = { sheet = "skipped" },
@@ -2040,11 +2049,17 @@ private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Bo
 }
 
 @Composable
-private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit) {
+private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit, onDynamicColors: (Boolean) -> Unit = {}) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = topInset, bottom = 24.dp)) {
         SettingsSection("Appearance", accent)
         SettingsRow("Theme", textColor, muted) {
             listOf(GalleryTheme.DARK to "Dark", GalleryTheme.LIGHT to "Light", GalleryTheme.SYSTEM to "System").forEach { (theme, label) -> ChoiceChip(label, prefs.theme == theme, accent) { onTheme(theme) } }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            Divider(color = line)
+            SettingsRow("Match system colors", textColor, muted, "Use your wallpaper’s accent color") {
+                androidx.compose.material3.Switch(checked = prefs.dynamicColors, onCheckedChange = onDynamicColors)
+            }
         }
         Divider(color = line)
         SettingsRow("Zoom level", textColor, muted, "3–5 columns by day · 6–7 by month · 8 by year") {

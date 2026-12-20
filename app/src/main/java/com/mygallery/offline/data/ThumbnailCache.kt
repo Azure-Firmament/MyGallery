@@ -17,7 +17,7 @@ object ThumbnailCache {
     private fun dir(context: Context): File = File(context.applicationContext.cacheDir, "thumbs").also { it.mkdirs() }
 
     fun fileFor(context: Context, item: PhotoItem): File {
-        val digest = MessageDigest.getInstance("MD5").digest("${item.path}|${item.modifiedAtMillis}|${item.sizeBytes}".toByteArray())
+        val digest = MessageDigest.getInstance("MD5").digest("v2|${item.path}|${item.modifiedAtMillis}|${item.sizeBytes}".toByteArray())
         return File(dir(context), digest.joinToString("") { "%02x".format(it) } + ".jpg")
     }
 
@@ -42,6 +42,14 @@ object ThumbnailCache {
                     retriever.setDataSource(source.path)
                     frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         ?: retriever.getFrameAtTime(-1L)
+                    val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    val codedWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val codedHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val f = frame
+                    // some devices return the sideways frame of a phone-recorded vertical video; turn it upright
+                    if ((rotation == 90 || rotation == 270) && f != null && codedWidth != codedHeight && f.width == codedWidth && f.height == codedHeight) {
+                        matrix.postRotate(rotation.toFloat())
+                    }
                 } finally {
                     retriever.release()
                 }

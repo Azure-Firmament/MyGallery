@@ -42,6 +42,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.calculateTargetValue
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.filled.PlayArrow
@@ -185,7 +186,12 @@ private val LightBlue = Color(0xFF2F6FDC)
 private val LightLine = Color(0xFFE3E5E8)
 private val Danger = Color(0xFFFF6B60)
 
-private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY }
+private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY, ICON_PICK }
+private const val EXTRA_ALBUM_PATH = "mygallery.album_path"
+private data class ShortcutDraft(val entry: AlbumEntry, val label: String, val icon: PhotoItem?)
+
+/** Album a home screen shortcut asked to open; consumed by GalleryApp once the album list is known. */
+private object ShortcutRoute { var albumPath by mutableStateOf<String?>(null) }
 private data class PhotoGroup(val title: String, val photos: List<PhotoItem>)
 
 private class GlideSelection {
@@ -222,6 +228,8 @@ class MainActivity : ComponentActivity() {
                 if (android.os.Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
             }.build(),
         )
+        ShortcutRoute.albumPath = intent?.getStringExtra(EXTRA_ALBUM_PATH)
+        addOnNewIntentListener { ShortcutRoute.albumPath = it.getStringExtra(EXTRA_ALBUM_PATH) }
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -279,12 +287,13 @@ private fun GalleryApp() {
     var dialog by remember { mutableStateOf<String?>(null) }
     var textInput by remember { mutableStateOf("") }
     var pendingDestination by remember { mutableStateOf<AlbumEntry?>(null) }
+    var shortcutDraft by remember { mutableStateOf<ShortcutDraft?>(null) }
     var moveSources by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var moveReturnPage by remember { mutableStateOf(Page.PHOTOS) }
     var moveFromViewer by remember { mutableStateOf(false) }
     var sortChoice by remember { mutableStateOf(GalleryAlbumSortIds.MANUAL) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
-    val selectionMode = selectedPhotos.isNotEmpty() || selectedAlbums.isNotEmpty()
+    val selectionMode = (selectedPhotos.isNotEmpty() || selectedAlbums.isNotEmpty()) && page != Page.ICON_PICK
 
     val readPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
     fun launchAllFilesSettings() {
@@ -458,6 +467,20 @@ private fun GalleryApp() {
         }
     }
     val selectedAlbumEntries = albumEntries.filter { it.path in selectedAlbums }
+    val routedAlbum = ShortcutRoute.albumPath
+    LaunchedEffect(routedAlbum, albumEntries, scannedOnce) {
+        val wanted = routedAlbum ?: return@LaunchedEffect
+        val entry = albumEntries.firstOrNull { it.path == wanted }
+        if (entry != null) {
+            ShortcutRoute.albumPath = null
+            selectedPhotos.clear(); selectedAlbums.clear()
+            viewerItems = emptyList(); viewerInfo = false
+            albumPath = entry.path; albumTitle = entry.name; albumParentOther = entry.other; page = Page.ALBUM
+        } else if (scannedOnce) {
+            ShortcutRoute.albumPath = null
+            Toast.makeText(context, "That album no longer exists", Toast.LENGTH_SHORT).show()
+        }
+    }
     val albumByPath = remember(albumEntries) { albumEntries.associateBy { it.path } }
     val photosByAlbum = remember(albumEntries) { albumEntries.associate { it.path to it.photos } }
     var allPhotosSorted by remember { mutableStateOf(emptyList<PhotoItem>()) }
@@ -564,6 +587,7 @@ private fun GalleryApp() {
             sheet != null -> sheet = null
             viewerInfo -> viewerInfo = false
             page == Page.MOVE_COPY -> { page = moveReturnPage; if (moveFromViewer) clearSelection() }
+            page == Page.ICON_PICK -> page = Page.ALBUMS
             viewerItems.isNotEmpty() -> { viewerItems = emptyList(); viewerInfo = false; viewerZoom = 1f }
             selectionMode -> clearSelection()
             page == Page.BIN -> { page = binOrigin; clearSelection() }
@@ -712,6 +736,16 @@ private fun GalleryApp() {
                             onDate = { group -> val allSelected = group.isNotEmpty() && group.all { it.id in selectedPhotos }; group.forEach { if (allSelected) selectedPhotos.remove(it.id) else selectedPhotos.add(it.id) } },
                             onZoomColumns = { new -> scope.launch { prefRepository.setColumns(new) } }, onScroll = { photoScroll.floatValue = it },
                         )
+                        Page.ICON_PICK -> PhotoGrid(
+                            showEmpty = scannedOnce,
+                            photos = photosByAlbum[shortcutDraft?.entry?.path ?: ""].orEmpty(), columns = prefs.columns, selected = emptySet(),
+                            hiddenIds = emptySet(),
+                            onTileBounds = { _, _ -> },
+                            selectionMode = false, topSpacer = statusInset + 64.dp, bottomSpace = 16.dp,
+                            muted = muted, textColor = textColor, accent = accent, line = line,
+                            onTap = { item -> shortcutDraft = shortcutDraft?.copy(icon = item); page = Page.ALBUMS },
+                            onLong = {}, onDate = {}, onZoomColumns = {}, onScroll = {},
+                        )
                         Page.OTHER_ALBUMS -> AlbumListScreen(
                             entries = albumEntries, dockOrder = prefs.dockOrder, manualOrder = prefs.manualMoreOrder,
                             sortId = prefs.albumSortId, inOtherScreen = true, selected = selectedAlbums,
@@ -774,6 +808,10 @@ private fun GalleryApp() {
                                 if (selectedAlbums.containsAll(all)) selectedAlbums.clear() else { selectedAlbums.clear(); selectedAlbums.addAll(all) }
                             }
                         }, bg = surfaceColor, textColor = textColor, accent = accent,
+                    )
+                    if (page == Page.ICON_PICK) SubPageHeader(
+                        title = "Pick", showGrid = false, showSettings = false, closeIcon = true, textColor = textColor,
+                        onBack = { page = Page.ALBUMS }, onGrid = {}, onSettings = {},
                     )
                     if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN) && !selectionMode) SubPageHeader(
                         title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; else -> "" },
@@ -874,6 +912,11 @@ private fun GalleryApp() {
                             Text("Total size                    ${"%.1f".format(Locale.ROOT, selected.sumOf { it.sizeBytes } / 1048576.0)} MB", color = muted, modifier = Modifier.padding(vertical = 7.dp))
                         }
                         "album_more" -> {
+                            if (selectedAlbumEntries.size == 1) SheetRow("Add to home screen", onClick = {
+                                val entry = selectedAlbumEntries.first()
+                                shortcutDraft = ShortcutDraft(entry, entry.name.take(25), entry.photos.firstOrNull())
+                                sheet = null
+                            })
                             SheetRow("Select all", onClick = { selectedAlbums.clear(); selectedAlbums.addAll(albumEntries.map { it.path }); sheet = null })
                             SheetRow(if (selectedAlbumEntries.all { it.path in prefs.dockOrder }) "Move to More Albums" else "Pin to dock", onClick = {
                                 val newDock = prefs.dockOrder.toMutableList()
@@ -930,6 +973,19 @@ private fun GalleryApp() {
         }
 
         if (dialog != null) {
+            val draft = shortcutDraft
+            if (draft != null && page != Page.ICON_PICK) ShortcutDialog(
+                draft = draft, onLabel = { shortcutDraft = draft.copy(label = it) }, onPickIcon = { page = Page.ICON_PICK },
+                onCancel = { shortcutDraft = null },
+                onAdd = {
+                    shortcutDraft = null
+                    scope.launch {
+                        val added = withContext(Dispatchers.IO) { requestAlbumShortcut(context, draft.entry.path, draft.label.trim(), draft.icon) }
+                        showToast(if (added) "Shortcut requested" else "Your launcher doesn’t support home screen shortcuts")
+                        clearSelection()
+                    }
+                },
+            )
             when (dialog) {
                 "rename_photo", "rename_viewer", "rename_album", "new_album" -> AlertDialog(
                     onDismissRequest = { dialog = null },
@@ -1056,6 +1112,71 @@ private fun MoveCopyScreen(
 }
 
 @Composable
+private fun ShortcutDialog(draft: ShortcutDraft, onLabel: (String) -> Unit, onPickIcon: () -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    AlertDialog(
+        onDismissRequest = onCancel,
+        confirmButton = { TextButton(onClick = onAdd, enabled = draft.label.isNotBlank()) { Text("ADD") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
+        text = {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(120.dp).clip(RoundedCornerShape(30.dp)).background(Color(0xFF1A1A1A)).clickable(onClick = onPickIcon)) {
+                    val icon = draft.icon
+                    if (icon != null) AsyncImage(
+                        model = remember(icon.id) {
+                            if (icon.isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(context, icon) else com.mygallery.offline.data.ThumbnailCache.modelFor(context, icon)
+                        },
+                        contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(Modifier.align(Alignment.BottomEnd).size(44.dp).background(Color(0xCC000000), RoundedCornerShape(topStart = 22.dp)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "Change icon", tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                androidx.compose.material3.TextField(
+                    value = draft.label, onValueChange = { if (it.length <= 25) onLabel(it) }, singleLine = true,
+                    label = { Text("Shortcut label") },
+                    supportingText = { Text("${draft.label.length}/25", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End) },
+                    colors = androidx.compose.material3.TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+    )
+}
+
+private fun shortcutIconBitmap(context: android.content.Context, item: PhotoItem): android.graphics.Bitmap? = runCatching {
+    com.mygallery.offline.data.ThumbnailCache.generate(context, item)
+    val file = com.mygallery.offline.data.ThumbnailCache.fileFor(context, item).takeIf { it.length() > 0L } ?: File(item.path)
+    val source = BitmapFactory.decodeFile(file.path) ?: return@runCatching null
+    val size = 288
+    val out = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(out)
+    val bounds = android.graphics.RectF(0f, 0f, size.toFloat(), size.toFloat())
+    canvas.clipPath(android.graphics.Path().apply { addRoundRect(bounds, 72f, 72f, android.graphics.Path.Direction.CW) })
+    val scale = maxOf(size.toFloat() / source.width, size.toFloat() / source.height)
+    val w = source.width * scale
+    val h = source.height * scale
+    canvas.drawBitmap(source, null, android.graphics.RectF((size - w) / 2f, (size - h) / 2f, (size + w) / 2f, (size + h) / 2f), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+    out
+}.getOrNull()
+
+private fun requestAlbumShortcut(context: android.content.Context, albumPath: String, label: String, icon: PhotoItem?): Boolean {
+    if (!androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return false
+    val bitmap = icon?.let { shortcutIconBitmap(context, it) }
+    val launch = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+        .putExtra(EXTRA_ALBUM_PATH, albumPath).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    val info = androidx.core.content.pm.ShortcutInfoCompat.Builder(context, "album:${albumPath.hashCode()}:${System.currentTimeMillis()}")
+        .setShortLabel(label).setLongLabel(label)
+        .setIcon(
+            if (bitmap != null) androidx.core.graphics.drawable.IconCompat.createWithBitmap(bitmap)
+            else androidx.core.graphics.drawable.IconCompat.createWithResource(context, R.mipmap.app_icon),
+        )
+        .setIntent(launch).build()
+    return androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(context, info, null)
+}
+
+@Composable
 private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xFF14213D))) { Image(painterResource(R.mipmap.app_icon_foreground), contentDescription = "MyGallery", modifier = Modifier.fillMaxSize()) }
@@ -1140,9 +1261,9 @@ private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundatio
 }
 
 @Composable
-private fun SubPageHeader(title: String, showGrid: Boolean, showSettings: Boolean = true, textColor: Color, onBack: () -> Unit, onGrid: () -> Unit, onSettings: () -> Unit) {
+private fun SubPageHeader(title: String, showGrid: Boolean, showSettings: Boolean = true, closeIcon: Boolean = false, textColor: Color, onBack: () -> Unit, onGrid: () -> Unit, onSettings: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = textColor) }
+        IconButton(onClick = onBack) { Icon(if (closeIcon) Icons.Outlined.Close else Icons.Outlined.ArrowBack, contentDescription = if (closeIcon) "Close" else "Back", tint = textColor) }
         Text(title, modifier = Modifier.weight(1f), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (showGrid) IconButton(onClick = onGrid) { Icon(Icons.Outlined.GridView, contentDescription = "Grid size", tint = textColor) }
         if (showSettings) IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = textColor) }
@@ -1970,7 +2091,7 @@ private fun ViewerStrip(photos: List<PhotoItem>, index: Int, onIndex: (Int) -> U
     val last = photos.lastIndex
     val dpPx = density.density
     val stridePx = 27f * dpPx
-    val decay = androidx.compose.animation.rememberSplineBasedDecay<Float>()
+    val floatDecay = remember(density) { androidx.compose.animation.SplineBasedFloatDecayAnimationSpec(density) }
     var pos by remember { mutableFloatStateOf(index.toFloat()) }
     var speed by remember { mutableFloatStateOf(0f) }
     var touching by remember { mutableStateOf(false) }
@@ -1989,7 +2110,12 @@ private fun ViewerStrip(photos: List<PhotoItem>, index: Int, onIndex: (Int) -> U
     // the photo under the middle opens as you slide, but not while the strip is moving fast (that would load a photo per frame)
     LaunchedEffect(Unit) {
         androidx.compose.runtime.snapshotFlow { pos.roundToInt().coerceIn(0, lastNow.coerceAtLeast(0)) to (speed < 7f) }
-            .collect { (i, calm) -> if (calm && i != indexNow && i in 0..lastNow) onIndexNow(i) }
+            .collectLatest { (i, calm) ->
+                if (calm && i != indexNow && i in 0..lastNow) {
+                    kotlinx.coroutines.delay(60)
+                    onIndexNow(i)
+                }
+            }
     }
     LaunchedEffect(touching) {
         while (touching) {
@@ -2040,23 +2166,24 @@ private fun ViewerStrip(photos: List<PhotoItem>, index: Int, onIndex: (Int) -> U
                         val moveX = change.positionChange().x
                         change.consume()
                         tracker.addPosition(change.uptimeMillis, change.position)
-                        pos = (pos - moveX / stridePx).coerceIn(0f, lastNow.toFloat().coerceAtLeast(0f))
-                        speed = kotlin.math.abs(tracker.calculateVelocity().x) / stridePx
+                        pos = (pos - moveX * 1.5f / stridePx).coerceIn(0f, lastNow.toFloat().coerceAtLeast(0f))
+                        speed = kotlin.math.abs(tracker.calculateVelocity().x) * 1.5f / stridePx
                         lastMoveMs = System.currentTimeMillis()
                     }
                 } while (change.pressed)
                 touching = false
                 if (dragged) {
-                    val velocity = -tracker.calculateVelocity().x / stridePx
+                    val velocityPx = -tracker.calculateVelocity().x * 1.5f
                     flingJob = scope.launch {
-                        val start = pos
-                        val target = decay.calculateTargetValue(start, velocity).roundToInt().coerceIn(0, lastNow.coerceAtLeast(0)).toFloat()
-                        androidx.compose.animation.core.animate(start, target, velocity, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 110f)) { v, vel ->
-                            pos = v
-                            speed = kotlin.math.abs(vel)
+                        // coast like a list does, then settle on the nearest photo
+                        androidx.compose.animation.core.animateDecay(pos * stridePx, velocityPx, floatDecay) { value, velocity ->
+                            pos = (value / stridePx).coerceIn(0f, lastNow.toFloat().coerceAtLeast(0f))
+                            speed = kotlin.math.abs(velocity) / stridePx
                         }
+                        val target = pos.roundToInt().coerceIn(0, lastNow.coerceAtLeast(0))
+                        androidx.compose.animation.core.animate(pos, target.toFloat(), 0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f)) { v, _ -> pos = v }
                         speed = 0f
-                        if (target.roundToInt() != indexNow) onIndexNow(target.roundToInt())
+                        if (target != indexNow) onIndexNow(target)
                     }
                 }
             }
@@ -2362,20 +2489,26 @@ private fun ViewerScreen(
                 Text("Parameters", color = Color(0xFFA8A8A8), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .07f)).padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Text("35-mm-equivalent focal length", color = Color.LightGray, fontSize = 13.sp)
-                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(60.dp)) {
-                        val curves = imageMetadata?.histogram
-                        val curveColors = listOf(Color(0xFF5B4CFF), Color(0xFF46D35A), Color(0xFFFF4D4D), Color.White)
-                        curves?.forEachIndexed { channel, values ->
-                            if (values.isNotEmpty()) {
-                                val peak = values.maxOrNull()?.coerceAtLeast(1) ?: 1
-                                val path = androidx.compose.ui.graphics.Path().apply { moveTo(0f, size.height) }
-                                values.forEachIndexed { i, count ->
-                                    val x = size.width * i / (values.size - 1).coerceAtLeast(1)
-                                    val y = size.height * (1f - .84f * count / peak)
-                                    path.lineTo(x, y)
+                    Box(Modifier.padding(vertical = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = .22f))) {
+                        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(72.dp).graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }) {
+                            val curves = imageMetadata?.histogram
+                            if (curves != null && curves.size >= 3) {
+                                // red, green and blue are added together: yellow, cyan and white appear where they overlap
+                                val smooth = curves.take(3).map { c -> IntArray(c.size) { i -> (c.getOrElse(i - 1) { c[i] } + c[i] * 2 + c.getOrElse(i + 1) { c[i] }) / 4 } }
+                                val peak = smooth.maxOf { it.maxOrNull() ?: 0 }.coerceAtLeast(1)
+                                val channelColors = listOf(Color(0xFFE84B4B), Color(0xFF4BE86B), Color(0xFF4B4BF2))
+                                smooth.forEachIndexed { channel, values ->
+                                    val path = androidx.compose.ui.graphics.Path().apply { moveTo(0f, size.height) }
+                                    values.forEachIndexed { i, count ->
+                                        path.lineTo(size.width * i / (values.size - 1).coerceAtLeast(1), size.height * (1f - .9f * count / peak))
+                                    }
+                                    path.lineTo(size.width, size.height)
+                                    path.close()
+                                    drawPath(path, channelColors[channel], blendMode = androidx.compose.ui.graphics.BlendMode.Plus)
                                 }
-                                path.lineTo(size.width, size.height); path.close()
-                                drawPath(path, curveColors[channel].copy(alpha = .85f))
+                                listOf(1f / 3f, 2f / 3f).forEach { f ->
+                                    drawLine(Color.White.copy(alpha = .16f), Offset(size.width * f, size.height * .06f), Offset(size.width * f, size.height), strokeWidth = 2.dp.toPx())
+                                }
                             }
                         }
                     }
@@ -2435,14 +2568,13 @@ private fun loadImageMetadata(path: String): ImageMetadata {
     val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
         ?: return ImageMetadata(focal, emptyList())
     return try {
-        val bins = List(4) { IntArray(32) }
+        val bins = List(3) { IntArray(256) }
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         pixels.forEach { pixel ->
-            val channels = intArrayOf(android.graphics.Color.blue(pixel), android.graphics.Color.green(pixel), android.graphics.Color.red(pixel))
-            channels.forEachIndexed { index, value -> bins[index][value * 32 / 256]++ }
-            val luminance = (android.graphics.Color.red(pixel) * .299f + android.graphics.Color.green(pixel) * .587f + android.graphics.Color.blue(pixel) * .114f).toInt().coerceIn(0,255)
-            bins[3][luminance * 32 / 256]++
+            bins[0][android.graphics.Color.red(pixel)]++
+            bins[1][android.graphics.Color.green(pixel)]++
+            bins[2][android.graphics.Color.blue(pixel)]++
         }
         ImageMetadata(focal, bins)
     } finally { bitmap.recycle() }

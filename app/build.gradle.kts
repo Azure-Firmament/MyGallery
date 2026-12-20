@@ -12,8 +12,8 @@ android {
         applicationId = "com.mygallery.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.0.10"
+        versionCode = 11
+        versionName = "1.0.11"
     }
 
     signingConfigs {
@@ -26,6 +26,12 @@ android {
     }
     buildTypes {
         getByName("debug") { signingConfig = signingConfigs.getByName("shared") }
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("shared")
+        }
     }
 
     buildFeatures { compose = true }

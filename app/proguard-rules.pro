@@ -1,0 +1,5 @@
+-keep class com.mygallery.offline.data.BinPurgeWorker { *; }
+-keepclassmembers class * extends androidx.work.ListenableWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+-dontwarn org.jetbrains.annotations.**
+-dontwarn javax.annotation.**
+-dontwarn kotlin.Unit

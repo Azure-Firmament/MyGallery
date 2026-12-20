@@ -972,20 +972,20 @@ private fun GalleryApp() {
             }
         }
 
+        val draft = shortcutDraft
+        if (draft != null && page != Page.ICON_PICK) ShortcutDialog(
+            draft = draft, onLabel = { shortcutDraft = draft.copy(label = it) }, onPickIcon = { page = Page.ICON_PICK },
+            onCancel = { shortcutDraft = null },
+            onAdd = {
+                shortcutDraft = null
+                scope.launch {
+                    val added = withContext(Dispatchers.IO) { requestAlbumShortcut(context, draft.entry.path, draft.label.trim(), draft.icon) }
+                    showToast(if (added) "Shortcut requested" else "Your launcher doesn’t support home screen shortcuts")
+                    clearSelection()
+                }
+            },
+        )
         if (dialog != null) {
-            val draft = shortcutDraft
-            if (draft != null && page != Page.ICON_PICK) ShortcutDialog(
-                draft = draft, onLabel = { shortcutDraft = draft.copy(label = it) }, onPickIcon = { page = Page.ICON_PICK },
-                onCancel = { shortcutDraft = null },
-                onAdd = {
-                    shortcutDraft = null
-                    scope.launch {
-                        val added = withContext(Dispatchers.IO) { requestAlbumShortcut(context, draft.entry.path, draft.label.trim(), draft.icon) }
-                        showToast(if (added) "Shortcut requested" else "Your launcher doesn’t support home screen shortcuts")
-                        clearSelection()
-                    }
-                },
-            )
             when (dialog) {
                 "rename_photo", "rename_viewer", "rename_album", "new_album" -> AlertDialog(
                     onDismissRequest = { dialog = null },

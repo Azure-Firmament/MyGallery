@@ -1961,7 +1961,7 @@ private fun SheetRow(label: String, checked: Boolean = false, accent: Color = Ma
 
 /** Frame decoded with BitmapFactory only, so large GIF/WebP files never start an animation or decode every frame. */
 private fun staticFrameRequest(context: android.content.Context, file: File): coil.request.ImageRequest =
-    coil.request.ImageRequest.Builder(context).data(file).decoderFactory(coil.decode.BitmapFactoryDecoder.Factory()).build()
+    coil.request.ImageRequest.Builder(context).data(file).memoryCacheKey("still:${file.path}:${file.lastModified()}").decoderFactory(coil.decode.BitmapFactoryDecoder.Factory()).build()
 
 @Composable
 private fun ViewerStrip(photos: List<PhotoItem>, index: Int, onIndex: (Int) -> Unit, modifier: Modifier = Modifier) {
@@ -2002,8 +2002,26 @@ private fun ViewerStrip(photos: List<PhotoItem>, index: Int, onIndex: (Int) -> U
     val thumbHeight = 42f * dpPx
     val baseWidth = 26f * dpPx
     val roomPx = 13f * dpPx
+    val stripContext = androidx.compose.ui.platform.LocalContext.current
+    val videoAspects = remember { HashMap<String, Float>() }
+    fun aspectOf(item: PhotoItem): Float {
+        if (item.width > 0 && item.height > 0) return item.width.toFloat() / item.height
+        if (!item.isVideo) return 1f
+        videoAspects[item.id]?.let { return it }
+        val thumb = com.mygallery.offline.data.ThumbnailCache.fileFor(stripContext, item)
+        if (thumb.length() > 0L) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(thumb.path, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                val a = bounds.outWidth.toFloat() / bounds.outHeight
+                videoAspects[item.id] = a
+                return a
+            }
+        }
+        return 1f
+    }
     fun openWidth(item: PhotoItem): Float {
-        val aspect = if (item.width > 0 && item.height > 0) item.width.toFloat() / item.height else if (item.isVideo) 16f / 9f else 1f
+        val aspect = aspectOf(item)
         return (thumbHeight * aspect).coerceIn(baseWidth, 96f * dpPx)
     }
     androidx.compose.ui.layout.Layout(
@@ -2019,9 +2037,10 @@ private fun ViewerStrip(photos: List<PhotoItem>, index: Int, onIndex: (Int) -> U
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!dragged && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) dragged = true
                     if (dragged) {
+                        val moveX = change.positionChange().x
                         change.consume()
                         tracker.addPosition(change.uptimeMillis, change.position)
-                        pos = (pos - change.positionChange().x / stridePx).coerceIn(0f, lastNow.toFloat().coerceAtLeast(0f))
+                        pos = (pos - moveX / stridePx).coerceIn(0f, lastNow.toFloat().coerceAtLeast(0f))
                         speed = kotlin.math.abs(tracker.calculateVelocity().x) / stridePx
                         lastMoveMs = System.currentTimeMillis()
                     }
@@ -2098,6 +2117,7 @@ private fun StripThumb(item: PhotoItem, imageWidth: Dp, onClick: () -> Unit) {
         else com.mygallery.offline.data.ThumbnailCache.modelFor(context, item)
         file?.let {
             coil.request.ImageRequest.Builder(context).data(it)
+                .memoryCacheKey("strip:${it.path}:${it.lastModified()}:${imageWidth.value.roundToInt()}")
                 .size(coil.size.Size(with(density) { imageWidth.roundToPx() }, with(density) { 42.dp.roundToPx() }))
                 .decoderFactory(coil.decode.BitmapFactoryDecoder.Factory()).build()
         }

@@ -526,6 +526,7 @@ class GalleryRepository(private val context: Context) {
     }
 
     private fun imageDimensions(file: File): Pair<Int, Int> {
+        if (MediaTypes.isVideo(file.extension)) return 0 to 0
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatchingPreservingCancellation { file.inputStream().use { BitmapFactory.decodeStream(it, null, options) } }
         return options.outWidth.coerceAtLeast(0) to options.outHeight.coerceAtLeast(0)
@@ -736,8 +737,6 @@ class GalleryRepository(private val context: Context) {
 
     companion object {
         const val BIN_RETENTION_MILLIS: Long = 30L * 24L * 60L * 60L * 1000L
-        val PHOTO_EXTENSIONS: Set<String> = setOf(
-            "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "avif",
-        )
+        val PHOTO_EXTENSIONS: Set<String> = MediaTypes.IMAGE + MediaTypes.VIDEO
     }
 }

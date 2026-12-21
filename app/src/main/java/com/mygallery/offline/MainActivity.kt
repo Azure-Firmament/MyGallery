@@ -292,6 +292,8 @@ private fun GalleryApp() {
     var viewerOriginId by remember { mutableStateOf<String?>(null) }
     var viewerOriginTop by remember { mutableFloatStateOf(Float.NaN) }
     var viewerCurrentId by remember { mutableStateOf<String?>(null) }
+    var viewerItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var viewerIndex by remember { mutableIntStateOf(0) }
     LaunchedEffect(viewerItems, viewerIndex) { viewerItems.getOrNull(viewerIndex)?.id?.let { viewerCurrentId = it } }
     LaunchedEffect(viewerItems.isNotEmpty()) {
         if (viewerItems.isNotEmpty()) {
@@ -310,8 +312,6 @@ private fun GalleryApp() {
     var animationJobs by remember { mutableStateOf(emptyList<GalleryAnimation>()) }
     val targetPulse = remember { com.mygallery.offline.ui.TargetPulse() }
     var animationFirstFrame by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
-    var viewerItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
-    var viewerIndex by remember { mutableIntStateOf(0) }
     var viewerInfo by remember { mutableStateOf(false) }
     var viewerZoom by remember { mutableFloatStateOf(1f) }
     var sheet by remember { mutableStateOf<String?>(null) }

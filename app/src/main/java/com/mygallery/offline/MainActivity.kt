@@ -3003,7 +3003,7 @@ private fun groupPhotos(items: List<PhotoItem>, columns: Int): List<PhotoGroup> 
             else -> when (date) {
                 today -> "Today"
                 today.minusDays(1) -> "Yesterday"
-                else -> date.format(DateTimeFormatter.ofPattern("EEE d MMMM", locale))
+                else -> date.format(DateTimeFormatter.ofPattern(if (date.year == today.year) "EEE d MMMM" else "EEE d MMMM yyyy", locale))
             }
         }
     }

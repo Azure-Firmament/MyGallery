@@ -77,7 +77,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Slideshow
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
@@ -159,6 +159,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.mygallery.offline.data.isHighRes
 import com.mygallery.offline.data.BinPurgeWorker
 import com.mygallery.offline.ui.BrandSplash
+import com.mygallery.offline.ui.VideoTimeline
+import com.mygallery.offline.ui.VideoState
+import com.mygallery.offline.ui.SvpIcon
 import com.mygallery.offline.ui.VideoPlayerScreen
 import com.mygallery.offline.ui.BackChevron
 import com.mygallery.offline.ui.rubber
@@ -2652,10 +2655,10 @@ private fun ViewerScreen(
     var imageMetadata by remember(item.id) { mutableStateOf<ImageMetadata?>(null) }
     var videoStarted by remember(item.id) { mutableStateOf(false) }
     var videoPaused by remember(item.id) { mutableStateOf(false) }
-    val videoPosition = remember(item.id) { intArrayOf(0) }
+    val videoState = remember(item.id) { VideoState() }
     var specialPlayer by remember(item.id) { mutableStateOf(false) }
     if (specialPlayer) {
-        VideoPlayerScreen(item.path, item.dateTakenMillis, videoPosition[0], onClose = { specialPlayer = false })
+        VideoPlayerScreen(item.path, item.dateTakenMillis, videoState.position, onClose = { specialPlayer = false })
         return
     }
     LaunchedEffect(item.id) {
@@ -2852,7 +2855,7 @@ private fun ViewerScreen(
                             ),
                     ) {
                         if (layerItem.isVideo && isCurrent && videoStarted) {
-                            VideoSurface(layerItem.path, videoPaused, videoPosition, onPause = { videoPaused = true }, onDone = { videoStarted = false })
+                            VideoSurface(layerItem.path, videoPaused, videoState, onPause = { videoPaused = true }, onDone = { videoStarted = false })
                         } else if (layerItem.isVideo) {
                             val frame = videoThumb
                             if (frame != null) AsyncImage(model = frame, contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -2892,10 +2895,10 @@ private fun ViewerScreen(
                     Text(localDate.format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault())), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                     Text(localDate.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())), color = Color(0xFF9A9A9A), fontSize = 14.sp)
                 }
-                IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, "Info", tint = Color.White) }
                 if (item.isVideo && videoStarted) IconButton(onClick = { videoStarted = false; specialPlayer = true }) {
-                    Icon(Icons.Outlined.Slideshow, "Video player", tint = Color.White)
+                    Icon(SvpIcon, "Video player", tint = Color.White)
                 }
+                IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, "Info", tint = Color.White) }
             }
         }
         if (showInfo) Card(
@@ -2942,9 +2945,24 @@ private fun ViewerScreen(
                 Text(displayPath, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+        if (item.isVideo && videoStarted && barsVisible) {
+            val rotateActivity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+            DisposableEffect(Unit) {
+                val previous = rotateActivity?.requestedOrientation
+                onDispose { if (previous != null) rotateActivity?.requestedOrientation = previous }
+            }
+            IconButton(
+                onClick = {
+                    val wide = rotateActivity?.resources?.configuration?.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    rotateActivity?.requestedOrientation = if (wide) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                },
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 130.dp).size(36.dp).clip(RoundedCornerShape(50)).background(Color(0x99333333)),
+            ) { Icon(Icons.Outlined.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(20.dp)) }
+        }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.BottomCenter)) {
             Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 6.dp)) {
-                ViewerStrip(photos, index, onIndex, Modifier.fillMaxWidth().height(48.dp))
+                if (item.isVideo && videoStarted) VideoTimeline(item.path, videoState, videoPaused, Modifier.fillMaxWidth().height(48.dp))
+                else ViewerStrip(photos, index, onIndex, Modifier.fillMaxWidth().height(48.dp))
                 Row(Modifier.fillMaxWidth().height(60.dp).padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     if (item.isTrashed) {
                         ViewerAction("Restore", Icons.Outlined.Restore, onRestore, onBounds = onRestoreTargetBounds, pulse = pulse)
@@ -3213,7 +3231,7 @@ private fun moveSelected(repository: GalleryRepository, ids: Set<String>, visibl
 }
 
 @Composable
-private fun VideoSurface(path: String, paused: Boolean, position: IntArray, onPause: () -> Unit, onDone: () -> Unit) {
+private fun VideoSurface(path: String, paused: Boolean, state: VideoState, onPause: () -> Unit, onDone: () -> Unit) {
     val activity = androidx.compose.ui.platform.LocalContext.current as? androidx.activity.ComponentActivity
     DisposableEffect(activity) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -3222,11 +3240,13 @@ private fun VideoSurface(path: String, paused: Boolean, position: IntArray, onPa
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
-    val player = remember { arrayOfNulls<android.widget.VideoView>(1) }
     LaunchedEffect(Unit) {
         while (true) {
-            player[0]?.let { if (it.isPlaying) position[0] = it.currentPosition }
-            kotlinx.coroutines.delay(200)
+            androidx.compose.runtime.withFrameNanos { }
+            state.view?.let {
+                if (it.duration > 0) state.duration = it.duration
+                if (it.isPlaying && !state.scrubbing) state.position = it.currentPosition
+            }
         }
     }
     androidx.compose.ui.viewinterop.AndroidView(
@@ -3240,7 +3260,7 @@ private fun VideoSurface(path: String, paused: Boolean, position: IntArray, onPa
                 true
             }
             video.setVideoPath(path)
-            player[0] = video
+            state.view = video
             android.widget.FrameLayout(context).apply {
                 addView(video, android.widget.FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
             }

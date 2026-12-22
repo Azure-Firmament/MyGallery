@@ -157,6 +157,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.mygallery.offline.data.isHighRes
 import com.mygallery.offline.data.BinPurgeWorker
 import com.mygallery.offline.ui.BrandSplash
+import com.mygallery.offline.ui.rubber
+import com.mygallery.offline.ui.rememberElastic
+import com.mygallery.offline.ui.elastic
+import com.mygallery.offline.ui.Elastic
 import com.mygallery.offline.ui.DeleteAnimationHost
 import com.mygallery.offline.ui.GalleryAnimation
 import com.mygallery.offline.ui.GalleryAnimationKind
@@ -286,6 +290,8 @@ private fun GalleryApp() {
     var storageError by remember { mutableStateOf<String?>(null) }
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(Page.PHOTOS) }
     LaunchedEffect(Unit) { if (page == Page.MOVE_COPY || page == Page.ICON_PICK) page = Page.ALBUMS }
+    val photoElastic = rememberElastic()
+    val albumElastic = rememberElastic()
     val rootPagerState = rememberPagerState(initialPage = if (page == Page.ALBUMS) 1 else 0, pageCount = { 2 })
     val photoScroll = remember { mutableFloatStateOf(0f) }
     val albumScroll = remember { mutableFloatStateOf(0f) }
@@ -703,6 +709,7 @@ private fun GalleryApp() {
                             key = { it },
                         ) { rootPageIndex ->
                             if (rootPageIndex == 0) PhotoGrid(
+                                elastic = photoElastic,
                                 showEmpty = scannedOnce,
                                 externalState = photoGridState,
                                 photos = visiblePhotoList,
@@ -727,6 +734,7 @@ private fun GalleryApp() {
                                 onZoomColumns = { new -> scope.launch { prefRepository.setColumns(new) } },
                                 onScroll = { photoScroll.floatValue = it },
                             ) else AlbumListScreen(
+                                elastic = albumElastic,
                                 externalState = albumListState,
                                 onReorder = { dock, more -> scope.launch { prefRepository.setDockOrder(dock); prefRepository.setManualMoreOrder(more) } },
                                 onToast = { showToast(it) },
@@ -826,7 +834,10 @@ private fun GalleryApp() {
                         Page.MOVE_COPY -> Unit
                     }
 
-                    if (page in setOf(Page.PHOTOS, Page.ALBUMS) && !selectionMode) RootHeader(
+                    if (page in setOf(Page.PHOTOS, Page.ALBUMS) && !selectionMode) Box(Modifier.fillMaxSize().graphicsLayer {
+                        val pull = (if (rootPagerState.currentPage == 0) photoElastic else albumElastic).pull
+                        translationY = rubber(pull.coerceAtLeast(0f), size.height * .43f - (statusInset + 128.dp).toPx())
+                    }) { RootHeader(
                         selectedTab = if (page == Page.ALBUMS) Page.ALBUMS else Page.PHOTOS,
                         pagerState = rootPagerState, photoScroll = photoScroll, albumScroll = albumScroll, statusInset = statusInset,
                         onPhotos = { if (page == Page.PHOTOS) scope.launch { photoGridState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(220)) } },
@@ -834,7 +845,7 @@ private fun GalleryApp() {
                         onGrid = { if (page == Page.PHOTOS) scope.launch { prefRepository.cycleColumns() } else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { page = Page.SETTINGS },
                         onAdd = { textInput = ""; dialog = "new_album" },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
-                    )
+                    ) }
                     if (selectionMode) SelectionTopBar(
                         count = if (selectedPhotos.isNotEmpty()) selectedPhotos.size else selectedAlbums.size,
                         allSelected = if (selectedPhotos.isNotEmpty()) photosForPage.isNotEmpty() && selectedPhotos.size >= photosForPage.size && photosForPage.all { it.id in selectedPhotos } else selectedAlbumEntries.isNotEmpty() && albumEntries.filter { it.id != GalleryAlbumIds.ALL_PHOTOS && (page != Page.OTHER_ALBUMS || it.other) }.all { it.path in selectedAlbums },
@@ -1556,7 +1567,7 @@ private fun SelectionActionBar(isBin: Boolean, isAlbumSelection: Boolean, rename
 }
 
 @Composable
-private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, showEmpty: Boolean = true, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit, collapsedHeader: Dp? = null, reveal: RevealRequest? = null) {
+private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, showEmpty: Boolean = true, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit, collapsedHeader: Dp? = null, reveal: RevealRequest? = null, elastic: Elastic = rememberElastic()) {
     var groups by remember { mutableStateOf(emptyList<PhotoGroup>()) }
     LaunchedEffect(photos, columns) {
         groups = withContext(Dispatchers.Default) { groupPhotos(photos, columns) }
@@ -1746,7 +1757,7 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
             columns = GridCells.Fixed(columns),
             state = state,
             userScrollEnabled = !pinching,
-            modifier = Modifier.fillMaxSize().onGloballyPositioned { gridRect = it.boundsInRoot() }.pointerInput(Unit) {
+            modifier = Modifier.fillMaxSize().elastic(elastic, collapsedHeader != null).onGloballyPositioned { gridRect = it.boundsInRoot() }.pointerInput(Unit) {
                 awaitEachGesture {
                     val pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
                     val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
@@ -1925,7 +1936,7 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
 }
 
 @Composable
-private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.LazyListState? = null, onReorder: (List<String>, List<String>) -> Unit = { _, _ -> }, onToast: (String) -> Unit = {}, entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, inOtherScreen: Boolean, selected: Set<String>, selectedMode: Boolean, topSpacer: Dp, bg: Color, textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int, onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit, onTapSort: () -> Unit, onScroll: (Float) -> Unit, pickerMode: Boolean = false, collapsedHeader: Dp? = null) {
+private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.LazyListState? = null, onReorder: (List<String>, List<String>) -> Unit = { _, _ -> }, onToast: (String) -> Unit = {}, entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, inOtherScreen: Boolean, selected: Set<String>, selectedMode: Boolean, topSpacer: Dp, bg: Color, textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int, onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit, onTapSort: () -> Unit, onScroll: (Float) -> Unit, pickerMode: Boolean = false, collapsedHeader: Dp? = null, elastic: Elastic = rememberElastic()) {
     val scrollState = externalState ?: rememberLazyListState()
     val density = LocalDensity.current
     LaunchedEffect(scrollState) {
@@ -1963,7 +1974,7 @@ private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.Lazy
     val moreForBoard = if (pickerMode) sortedMore + sortedOther else sortedMore
     var viewport by remember { mutableStateOf(Rect.Zero) }
     Box(Modifier.fillMaxSize().onGloballyPositioned { viewport = it.boundsInRoot() }) {
-        LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else 8.dp)) {
+        LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize().elastic(elastic, collapsedHeader != null), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else 8.dp)) {
             if (!inOtherScreen) {
                 item(key = "board") {
                     AlbumsBoard(

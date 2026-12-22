@@ -277,7 +277,7 @@ private fun GalleryApp() {
     val statusInset = statusInsetStable
     val rootCollapsedHeader = statusInset + (minOf(screenCfg.screenWidthDp, screenCfg.screenHeightDp) * .1872f - 24f).dp
 
-    var splash by remember { mutableStateOf(true) }
+    var splash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var rawPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
@@ -454,7 +454,7 @@ private fun GalleryApp() {
     }
 
     LaunchedEffect(Unit) {
-        delay(900)
+        if (splash) delay(900)
         splash = false
         BinPurgeWorker.schedule(context)
     }
@@ -673,6 +673,9 @@ private fun GalleryApp() {
         doRefresh()
     }
 
+    val rootActivity = context as? android.app.Activity
+    val picking = rootActivity?.intent?.action.let { it == Intent.ACTION_GET_CONTENT || it == Intent.ACTION_PICK }
+    BackHandler(enabled = !picking) { rootActivity?.moveTaskToBack(true) }
     BackHandler(enabled = dialog != null || sheet != null || viewerInfo || viewerItems.isNotEmpty() || selectionMode || page !in setOf(Page.PHOTOS, Page.ALBUMS)) {
         when {
             dialog != null -> dialog = null
@@ -2961,7 +2964,17 @@ private fun ViewerScreen(
         }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.BottomCenter)) {
             Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 6.dp)) {
-                if (item.isVideo && videoStarted) VideoTimeline(item.path, videoState, videoPaused, Modifier.fillMaxWidth().height(48.dp))
+                if (item.isVideo && videoStarted) {
+                    val timelineContext = androidx.compose.ui.platform.LocalContext.current
+                    val model: (PhotoItem) -> Any = { p -> if (p.isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(timelineContext, p) else stillModel(timelineContext, p) }
+                    VideoTimeline(
+                        item.path, videoState, videoPaused,
+                        before = photos.subList(maxOf(0, index - 8), index).map(model),
+                        after = photos.subList(index + 1, minOf(photos.size, index + 9)).map(model),
+                        onStep = { step -> onIndex((index + step).coerceIn(0, photos.lastIndex)) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    )
+                }
                 else ViewerStrip(photos, index, onIndex, Modifier.fillMaxWidth().height(48.dp))
                 Row(Modifier.fillMaxWidth().height(60.dp).padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     if (item.isTrashed) {

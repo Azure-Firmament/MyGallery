@@ -154,7 +154,6 @@ import com.mygallery.offline.data.PhotoItem
 import com.mygallery.offline.data.isVideo
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
-import com.mygallery.offline.data.resolutionTag
 import com.mygallery.offline.data.isHighRes
 import com.mygallery.offline.data.BinPurgeWorker
 import com.mygallery.offline.ui.BrandSplash
@@ -304,6 +303,24 @@ private fun GalleryApp() {
     val measuredTileBounds = remember { mutableMapOf<String, Rect>() }
     var viewerItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var viewerIndex by remember { mutableIntStateOf(0) }
+    val pickContext = LocalContext.current
+    // opened by another app to choose a file: a tap returns the photo instead of opening it
+    LaunchedEffect(viewerItems) {
+        val activity = pickContext as? android.app.Activity ?: return@LaunchedEffect
+        val request = activity.intent ?: return@LaunchedEffect
+        if (request.action != Intent.ACTION_GET_CONTENT && request.action != Intent.ACTION_PICK) return@LaunchedEffect
+        val item = viewerItems.getOrNull(viewerIndex) ?: return@LaunchedEffect
+        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(item.path))
+        val mime = activity.contentResolver.getType(uri).orEmpty()
+        val wanted = request.type.orEmpty()
+        if ((wanted.contains("image") && !mime.startsWith("image")) || (wanted.contains("video") && !mime.startsWith("video"))) {
+            Toast.makeText(activity, "That app can't take this file type", Toast.LENGTH_SHORT).show()
+            viewerItems = emptyList()
+            return@LaunchedEffect
+        }
+        activity.setResult(android.app.Activity.RESULT_OK, Intent().setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        activity.finish()
+    }
     var reveal by remember { mutableStateOf<RevealRequest?>(null) }
     var viewerOriginId by remember { mutableStateOf<String?>(null) }
     var viewerOriginTop by remember { mutableFloatStateOf(Float.NaN) }
@@ -1322,10 +1339,10 @@ private fun ViewerMiniMap(item: PhotoItem, aspect: Float, visible: Boolean, zoom
     if (alpha <= 0f) return
     val context = androidx.compose.ui.platform.LocalContext.current
     val model = remember(item.id) { stillModel(context, item) }
-    val longSide = 120.dp
+    val longSide = 92.dp
     val width = if (aspect >= 1f) longSide else longSide * aspect
     val height = if (aspect >= 1f) longSide / aspect else longSide
-    Box(modifier.graphicsLayer { this.alpha = alpha }.size(width, height).clip(RoundedCornerShape(6.dp)).background(Color.Black).border(1.5.dp, Color.White.copy(alpha = .85f), RoundedCornerShape(6.dp))) {
+    Box(modifier.graphicsLayer { this.alpha = alpha }.size(width, height).clipToBounds().background(Color.Black).border(1.5.dp, Color.White.copy(alpha = .85f))) {
         AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
             val z = zoom()
@@ -1658,15 +1675,10 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
     }
     val rowMetrics = remember { floatArrayOf(0f, 0f) }   // heading height, tile row stride
     fun updateRowMetrics() {
-        val items = state.layoutInfo.visibleItemsInfo
-        val photoItems = items.filter { groupStarts.binarySearch(it.index) < 0 }
-        items.firstOrNull { groupStarts.binarySearch(it.index) >= 0 }?.let { rowMetrics[0] = it.size.height.toFloat() }
-        val first = photoItems.firstOrNull()
-        if (first != null) {
-            val firstGroup = groupStarts.indexOfLast { it <= first.index }
-            val next = photoItems.firstOrNull { it.offset.y > first.offset.y && groupStarts.indexOfLast { start -> start <= it.index } == firstGroup }
-            rowMetrics[1] = if (next != null) (next.offset.y - first.offset.y).toFloat() else first.size.height.toFloat()
-        }
+        val info = state.layoutInfo
+        val gap = info.mainAxisItemSpacing
+        info.visibleItemsInfo.firstOrNull { groupStarts.binarySearch(it.index) >= 0 }?.let { rowMetrics[0] = (it.size.height + gap).toFloat() }
+        info.visibleItemsInfo.firstOrNull { groupStarts.binarySearch(it.index) < 0 }?.let { rowMetrics[1] = (it.size.height + gap).toFloat() }
         if (rowMetrics[0] == 0f) rowMetrics[0] = with(density) { 48.dp.toPx() }
         if (rowMetrics[1] == 0f) rowMetrics[1] = with(density) { 120.dp.toPx() }
     }
@@ -1677,12 +1689,12 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
         return (content - (info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding)).coerceAtLeast(0f)
     }
     fun gridFraction(): Float {
-        val first = state.layoutInfo.visibleItemsInfo.firstOrNull() ?: return 0f
         if (groups.isEmpty()) return 0f
+        val firstIndex = state.firstVisibleItemIndex
         val max = scrollMaxPx()
         if (max <= 0f) return 0f
-        val g = groupStarts.indexOfLast { it <= first.index }.coerceAtLeast(0)
-        val k = first.index - groupStarts[g]
+        val g = groupStarts.indexOfLast { it <= firstIndex }.coerceAtLeast(0)
+        val k = firstIndex - groupStarts[g]
         val within = if (k == 0) 0f else rowMetrics[0] + ((k - 1) / columns) * rowMetrics[1]
         val px = g * rowMetrics[0] + tileRowsBefore[g] * rowMetrics[1] + within + state.firstVisibleItemScrollOffset
         return (px / max).coerceIn(0f, 1f)
@@ -1900,10 +1912,6 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
         if (!hidden) {
             val bigAnimated = com.mygallery.offline.data.MediaTypes.isAnimated(item.extension)
             AsyncImage(model = if (bigAnimated) remember(item.id) { staticFrameRequest(thumbContext, File(item.path)) } else model, contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
-            val resolutionLabel = item.resolutionTag
-            if (resolutionLabel != null && !hidden) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp)) {
-                Text(resolutionLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-            }
             if (isVideo) Box(Modifier.align(Alignment.Center).size(30.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
             }
@@ -3020,6 +3028,10 @@ private fun FastScrollBar(
     var show by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var lastLabel by remember { mutableStateOf("") }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var dragTop by remember { mutableFloatStateOf(0f) }
+    val currentFraction by rememberUpdatedState(fraction)
+    val currentDragTo by rememberUpdatedState(onDragTo)
     LaunchedEffect(Unit) {
         var first = true
         androidx.compose.runtime.snapshotFlow(positionKey).collectLatest {
@@ -3043,26 +3055,31 @@ private fun FastScrollBar(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val bottomPx = with(density) { (maxHeight - bottom).toPx() }
         val thumbPx = with(density) { 56.dp.toPx() }
-        fun trackTop() = topPx() + with(density) { 6.dp.toPx() }
+        fun trackTop() = if (dragging) dragTop else topPx() + with(density) { 6.dp.toPx() }
         fun travel() = (bottomPx - trackTop() - thumbPx).coerceAtLeast(1f)
         fun yFor(f: Float) = trackTop() + f.coerceIn(0f, 1f) * travel()
         if (dragging) label()?.let { lastLabel = it }
         Box(
-            Modifier.align(Alignment.TopEnd).offset { IntOffset(0, yFor(fraction()).roundToInt()) }
+            Modifier.align(Alignment.TopEnd).offset { IntOffset(0, yFor(if (dragging) dragFraction else fraction()).roundToInt()) }
                 .size(width = 40.dp, height = 56.dp).graphicsLayer { alpha = handleAlpha }
                 .pointerInput(show || dragging) {
                     if (!(show || dragging)) return@pointerInput
                     var fingerY = 0f
+                    var grab = 0f
                     detectVerticalDragGestures(
                         onDragStart = { offset ->
+                            val start = currentFraction().coerceIn(0f, 1f)
+                            dragTop = trackTop()
+                            dragFraction = start
+                            grab = offset.y
+                            fingerY = yFor(start) + offset.y
                             dragging = true
-                            fingerY = yFor(fraction()) + offset.y
-                            onDragTo(((fingerY - thumbPx / 2f - trackTop()) / travel()).coerceIn(0f, 1f))
                         },
                         onVerticalDrag = { change, amount ->
                             change.consume()
                             fingerY += amount
-                            onDragTo(((fingerY - thumbPx / 2f - trackTop()) / travel()).coerceIn(0f, 1f))
+                            dragFraction = ((fingerY - grab - trackTop()) / travel()).coerceIn(0f, 1f)
+                            currentDragTo(dragFraction)
                         },
                         onDragEnd = { dragging = false },
                         onDragCancel = { dragging = false },
@@ -3074,7 +3091,7 @@ private fun FastScrollBar(
         if (bubbleAlpha > 0f && lastLabel.isNotEmpty()) {
             Surface(
                 Modifier.align(Alignment.TopEnd).padding(end = 46.dp).height(40.dp)
-                    .offset { IntOffset(with(density) { ((1f - bubbleAlpha) * 8.dp.toPx()).roundToInt() }, (yFor(fraction()) + with(density) { 8.dp.toPx() }).roundToInt()) }
+                    .offset { IntOffset(with(density) { ((1f - bubbleAlpha) * 8.dp.toPx()).roundToInt() }, (yFor(if (dragging) dragFraction else fraction()) + with(density) { 8.dp.toPx() }).roundToInt()) }
                     .graphicsLayer { alpha = bubbleAlpha },
                 shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp,
             ) {

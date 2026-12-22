@@ -715,7 +715,7 @@ private fun GalleryApp() {
                     when (page) {
                         Page.PHOTOS, Page.ALBUMS -> HorizontalPager(
                             state = rootPagerState,
-                            flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(rootPagerState, snapAnimationSpec = tween(450)),
+                            flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(rootPagerState, snapAnimationSpec = androidx.compose.animation.core.spring(stiffness = 220f)),
                             modifier = Modifier.fillMaxSize(),
                             beyondViewportPageCount = 1,
                             userScrollEnabled = !selectionMode,
@@ -1480,30 +1480,72 @@ private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundatio
             }
             IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings", tint = textColor) }
         }
-        // 0 = Photos, 1 = Albums; follows the finger while swiping
-        val f = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
-        Box(
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp)
-                .clip(RoundedCornerShape(50)).background(androidx.compose.ui.graphics.lerp(bg, textColor, .12f)).padding(6.dp),
-        ) {
-            Box(Modifier.offset(x = 92.dp * f).size(128.dp, 44.dp).clip(RoundedCornerShape(50)).background(accent))
-            Row {
-                SwitcherTab("Photos", Icons.Outlined.PhotosTabIcon, 1f - f, textColor, onPhotos)
-                SwitcherTab("Albums", Icons.Outlined.AlbumsTabIcon, f, textColor, onAlbums)
-            }
-        }
+        RootSwitcher(
+            pagerState, bg, textColor, accent, onPhotos, onAlbums,
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
+        )
     }
 }
 
+/**
+ * The floating Photos/Albums pill, spaced from the reference: 40dp high, 16dp beside a plain label,
+ * and 11dp + icon + 7dp + label + 12dp when selected. The pager is read only while laying out and
+ * drawing, so a swipe does not recompose anything.
+ */
 @Composable
-private fun SwitcherTab(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, on: Float, textColor: Color, onClick: () -> Unit) {
-    val tint = androidx.compose.ui.graphics.lerp(textColor, Color.White, on)
-    Row(
-        Modifier.size((92f + 36f * on).dp, 44.dp).clip(RoundedCornerShape(50)).clickable(onClick = onClick),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (on > 0.05f) Icon(icon, null, tint = tint.copy(alpha = on), modifier = Modifier.padding(end = (8f * on).dp).size((20f * on).dp))
-        Text(label, color = tint, fontSize = 15.sp, maxLines = 1)
+private fun RootSwitcher(
+    pagerState: androidx.compose.foundation.pager.PagerState, bg: Color, textColor: Color, accent: Color,
+    onPhotos: () -> Unit, onAlbums: () -> Unit, modifier: Modifier = Modifier,
+) {
+    fun progress() = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+    val style = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    androidx.compose.ui.layout.Layout(
+        content = {
+            Box(Modifier.clip(RoundedCornerShape(50)).background(accent))
+            Box(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onPhotos))
+            Box(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onAlbums))
+            androidx.compose.foundation.text.BasicText(
+                "Photos", style = style, maxLines = 1,
+                color = { androidx.compose.ui.graphics.lerp(textColor, Color.White, 1f - progress()) },
+            )
+            androidx.compose.foundation.text.BasicText(
+                "Albums", style = style, maxLines = 1,
+                color = { androidx.compose.ui.graphics.lerp(textColor, Color.White, progress()) },
+            )
+            Icon(Icons.Outlined.PhotosTabIcon, null, tint = Color.White)
+            Icon(Icons.Outlined.AlbumsTabIcon, null, tint = Color.White)
+        },
+        modifier = modifier.clip(RoundedCornerShape(50))
+            .background(androidx.compose.ui.graphics.lerp(bg, textColor, .12f)).padding(8.dp),
+    ) { measurables, _ ->
+        val free = androidx.compose.ui.unit.Constraints()
+        val photos = measurables[3].measure(free)
+        val albums = measurables[4].measure(free)
+        val iconSize = 18.dp.roundToPx()
+        val iconSquare = androidx.compose.ui.unit.Constraints.fixed(iconSize, iconSize)
+        val photosIcon = measurables[5].measure(iconSquare)
+        val albumsIcon = measurables[6].measure(iconSquare)
+        val f = progress()
+        val height = 40.dp.roundToPx()
+        val plain = 32.dp.toPx()
+        val extra = 16.dp.toPx()
+        val first = (photos.width + plain + extra * (1f - f)).roundToInt()
+        val total = (photos.width + albums.width + plain * 2 + extra).roundToInt()
+        val pillWidth = (photos.width + (albums.width - photos.width) * f + plain + extra).roundToInt()
+        val pill = measurables[0].measure(androidx.compose.ui.unit.Constraints.fixed(pillWidth, height))
+        val firstTouch = measurables[1].measure(androidx.compose.ui.unit.Constraints.fixed(first, height))
+        val secondTouch = measurables[2].measure(androidx.compose.ui.unit.Constraints.fixed((total - first).coerceAtLeast(0), height))
+        layout(total, height) {
+            pill.place((first * f).roundToInt(), 0)
+            firstTouch.place(0, 0)
+            secondTouch.place(first, 0)
+            photos.place((16.dp.toPx() + 20.dp.toPx() * (1f - f)).roundToInt(), (height - photos.height) / 2)
+            albums.place((first + 16.dp.toPx() + 20.dp.toPx() * f).roundToInt(), (height - albums.height) / 2)
+            val iconX = 11.dp.roundToPx()
+            val iconY = (height - iconSize) / 2
+            photosIcon.placeWithLayer(iconX, iconY) { alpha = 1f - progress() }
+            albumsIcon.placeWithLayer(first + iconX, iconY) { alpha = progress() }
+        }
     }
 }
 

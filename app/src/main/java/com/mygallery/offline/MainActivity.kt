@@ -151,6 +151,10 @@ import com.mygallery.offline.data.GalleryRepository
 import com.mygallery.offline.data.GalleryTheme
 import com.mygallery.offline.data.PhotoItem
 import com.mygallery.offline.data.isVideo
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
+import com.mygallery.offline.data.resolutionTag
+import com.mygallery.offline.data.isHighRes
 import com.mygallery.offline.data.BinPurgeWorker
 import com.mygallery.offline.ui.BrandSplash
 import com.mygallery.offline.ui.DeleteAnimationHost
@@ -265,7 +269,16 @@ private fun GalleryApp() {
     var splash by remember { mutableStateOf(true) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var photos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var rawPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var metaOverrides by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    LaunchedEffect(Unit) { metaOverrides = withContext(Dispatchers.IO) { com.mygallery.offline.data.MetaDateStore.load(context) } }
+    // the date everything is grouped and sorted by: the picture's own taken date, or the file's date
+    val photos = remember(rawPhotos, prefs.useMetaDate, metaOverrides) {
+        rawPhotos.map { p ->
+            val date = if (prefs.useMetaDate) (metaOverrides[p.path] ?: p.metaDateMillis.takeIf { it > 0L } ?: p.modifiedAtMillis) else p.modifiedAtMillis
+            if (date == p.dateTakenMillis) p else p.copy(dateTakenMillis = date)
+        }.sortedByDescending { it.dateTakenMillis }
+    }
     var binPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var skipped by remember { mutableStateOf<List<com.mygallery.offline.data.SkippedFolder>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -288,13 +301,19 @@ private fun GalleryApp() {
     val selectedPhotos = remember { SnapshotSelectionSet<String>() }
     val selectedAlbums = remember { SnapshotSelectionSet<String>() }
     val measuredTileBounds = remember { mutableMapOf<String, Rect>() }
+    var viewerItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var viewerIndex by remember { mutableIntStateOf(0) }
     var reveal by remember { mutableStateOf<RevealRequest?>(null) }
     var viewerOriginId by remember { mutableStateOf<String?>(null) }
     var viewerOriginTop by remember { mutableFloatStateOf(Float.NaN) }
     var viewerCurrentId by remember { mutableStateOf<String?>(null) }
-    var viewerItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
-    var viewerIndex by remember { mutableIntStateOf(0) }
     LaunchedEffect(viewerItems, viewerIndex) { viewerItems.getOrNull(viewerIndex)?.id?.let { viewerCurrentId = it } }
+    val viewerActive = viewerItems.isNotEmpty() && page != Page.MOVE_COPY
+    // the whole app stays upright; only the viewer may follow the device's rotation
+    LaunchedEffect(viewerActive) {
+        (context as? android.app.Activity)?.requestedOrientation =
+            if (viewerActive) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
     LaunchedEffect(viewerItems.isNotEmpty()) {
         if (viewerItems.isNotEmpty()) {
             val first = viewerItems.getOrNull(viewerIndex)
@@ -410,9 +429,9 @@ private fun GalleryApp() {
     }
     LaunchedEffect(Unit) {
         // show the previous scan straight away; the real scan below replaces it silently
-        if (photos.isEmpty()) {
+        if (rawPhotos.isEmpty()) {
             val cached = repository.cachedPhotos()
-            if (photos.isEmpty() && cached.isNotEmpty()) photos = cached
+            if (rawPhotos.isEmpty() && cached.isNotEmpty()) rawPhotos = cached
         }
     }
     LaunchedEffect(photos) {
@@ -439,12 +458,12 @@ private fun GalleryApp() {
             try {
                 val newPhotos = repository.scanPhotos()
                 val newBin = repository.scanBin()
-                if (newPhotos != photos) photos = newPhotos
+                if (newPhotos != rawPhotos) rawPhotos = newPhotos
                 if (newBin != binPhotos) binPhotos = newBin
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SecurityException) {
-                photos = emptyList()
+                rawPhotos = emptyList()
                 binPhotos = emptyList()
                 skipped = emptyList()
                 permissionRefresh++
@@ -618,7 +637,7 @@ private fun GalleryApp() {
     fun doRefresh() { refreshTick++ }
     fun commitPhotoMutation(items: List<PhotoItem>, fromBin: Boolean) {
         val ids = items.map { it.id }.toSet()
-        if (fromBin) binPhotos = binPhotos.filterNot { it.id in ids } else photos = photos.filterNot { it.id in ids }
+        if (fromBin) binPhotos = binPhotos.filterNot { it.id in ids } else rawPhotos = rawPhotos.filterNot { it.id in ids }
         hiddenPhotoIds = hiddenPhotoIds - ids
         doRefresh()
     }
@@ -764,6 +783,7 @@ private fun GalleryApp() {
                             prefs = prefs, skipped = skipped, topInset = statusInset + 64.dp, muted = muted, textColor = textColor, accent = accent, line = line,
                             onTheme = { value -> scope.launch { prefRepository.setTheme(value) } },
                             onDynamicColors = { value -> scope.launch { prefRepository.setDynamicColors(value) } },
+                            onMetaDate = { value -> scope.launch { prefRepository.setUseMetaDate(value) } },
                             onColumns = { value -> scope.launch { prefRepository.setColumns(value) } },
                             onBack = { page = Page.PHOTOS },
                             onSkipped = { sheet = "skipped" },
@@ -926,6 +946,14 @@ private fun GalleryApp() {
                                 showToast("Restored")
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) { hiddenPhotoIds = hiddenPhotoIds - item.id; showToast("Could not restore photo") }
+                        }
+                    },
+                    onSetMetaDate = { target, millis ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) { com.mygallery.offline.data.MetaDateStore.set(context, target.path, millis) }
+                            metaOverrides = metaOverrides + (target.path to millis)
+                            viewerItems = viewerItems.map { if (it.id == target.id) it.copy(metaDateMillis = millis, dateTakenMillis = if (prefs.useMetaDate) millis else it.dateTakenMillis) else it }
+                            showToast("Date updated")
                         }
                     },
                     onMore = { sheet = "viewer_more" }, onShare = { sharePhotos(context, listOfNotNull(viewerItems.getOrNull(viewerIndex))) },
@@ -1222,6 +1250,156 @@ private fun requestAlbumShortcut(context: android.content.Context, albumPath: St
     return androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(context, info, null)
 }
 
+private class DetailTile(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val left: Int, val top: Int, val width: Int, val height: Int, val zoom: Float, val panX: Float, val panY: Float)
+
+/** Decodes only the part of a large photo that is on screen, at full resolution, once the zoom settles. */
+private fun decodeDetailTile(item: PhotoItem, orientation: Int, zoom: Float, panX: Float, panY: Float, vw: Float, vh: Float): DetailTile? {
+    if (orientation == 2 || orientation == 4 || orientation == 5 || orientation == 7) return null
+    val decoder = try { android.graphics.BitmapRegionDecoder.newInstance(item.path, false) } catch (_: Throwable) { null } ?: return null
+    try {
+        val storedW = decoder.width
+        val storedH = decoder.height
+        val sideways = orientation == 6 || orientation == 8
+        val dw = (if (sideways) storedH else storedW).toFloat()
+        val dh = (if (sideways) storedW else storedH).toFloat()
+        val scale = minOf(vw / dw, vh / dh) * zoom
+        val imgW = dw * scale
+        val imgH = dh * scale
+        val left = vw / 2f + panX - imgW / 2f
+        val top = vh / 2f + panY - imgH / 2f
+        val l = maxOf(0f, left)
+        val t = maxOf(0f, top)
+        val r = minOf(vw, left + imgW)
+        val b = minOf(vh, top + imgH)
+        if (r - l < 2f || b - t < 2f) return null
+        val xd0 = ((l - left) / scale).coerceIn(0f, dw)
+        val xd1 = ((r - left) / scale).coerceIn(0f, dw)
+        val yd0 = ((t - top) / scale).coerceIn(0f, dh)
+        val yd1 = ((b - top) / scale).coerceIn(0f, dh)
+        val region = when (orientation) {
+            6 -> android.graphics.Rect(yd0.toInt(), (storedH - xd1).toInt(), yd1.toInt(), (storedH - xd0).toInt())
+            8 -> android.graphics.Rect((storedW - yd1).toInt(), xd0.toInt(), (storedW - yd0).toInt(), xd1.toInt())
+            3 -> android.graphics.Rect((storedW - xd1).toInt(), (storedH - yd1).toInt(), (storedW - xd0).toInt(), (storedH - yd0).toInt())
+            else -> android.graphics.Rect(xd0.toInt(), yd0.toInt(), xd1.toInt(), yd1.toInt())
+        }
+        if (!region.intersect(0, 0, storedW, storedH) || region.width() < 2 || region.height() < 2) return null
+        var sample = 1
+        while (sample * 2 <= 1f / scale) sample *= 2
+        val decoded = decoder.decodeRegion(region, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val rotation = when (orientation) { 6 -> 90f; 8 -> 270f; 3 -> 180f; else -> 0f }
+        val upright = if (rotation != 0f) android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, android.graphics.Matrix().apply { postRotate(rotation) }, true) else decoded
+        return DetailTile(upright.asImageBitmap(), l.roundToInt(), t.roundToInt(), (r - l).roundToInt(), (b - t).roundToInt(), zoom, panX, panY)
+    } catch (_: Throwable) {
+        return null
+    } finally {
+        decoder.recycle()
+    }
+}
+
+@Composable
+private fun ViewerDetailLayer(item: PhotoItem, orientation: Int, zoom: () -> Float, pan: () -> Offset, vw: Float, vh: Float, hidden: Boolean, dismissY: () -> Float) {
+    var tile by remember(item.id) { mutableStateOf<DetailTile?>(null) }
+    LaunchedEffect(item.id, orientation) {
+        androidx.compose.runtime.snapshotFlow { Triple(zoom(), pan().x, pan().y) }.collectLatest { (z, px, py) ->
+            if (z <= 1.3f) { tile = null; return@collectLatest }
+            kotlinx.coroutines.delay(180)
+            tile = withContext(Dispatchers.IO) { decodeDetailTile(item, orientation, z, px, py, vw, vh) }
+        }
+    }
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+        val t = tile
+        if (t != null && !hidden && dismissY() == 0f && kotlin.math.abs(t.zoom - zoom()) < .005f && kotlin.math.abs(t.panX - pan().x) < 1f && kotlin.math.abs(t.panY - pan().y) < 1f) {
+            drawImage(t.bitmap, dstOffset = IntOffset(t.left, t.top), dstSize = IntSize(t.width, t.height))
+        }
+    }
+}
+
+/** Small preview of the whole photo with a frame around the part that is on screen. */
+@Composable
+private fun ViewerMiniMap(item: PhotoItem, aspect: Float, visible: Boolean, zoom: () -> Float, pan: () -> Offset, vw: Float, vh: Float, fittedW: Float, fittedH: Float, modifier: Modifier = Modifier) {
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(150), label = "minimap")
+    if (alpha <= 0f) return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val model = remember(item.id) { stillModel(context, item) }
+    val longSide = 120.dp
+    val width = if (aspect >= 1f) longSide else longSide * aspect
+    val height = if (aspect >= 1f) longSide / aspect else longSide
+    Box(modifier.graphicsLayer { this.alpha = alpha }.size(width, height).clip(RoundedCornerShape(6.dp)).background(Color.Black).border(1.5.dp, Color.White.copy(alpha = .85f), RoundedCornerShape(6.dp))) {
+        AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val z = zoom()
+            val p = pan()
+            val imgW = fittedW * z
+            val imgH = fittedH * z
+            val left = vw / 2f + p.x - imgW / 2f
+            val top = vh / 2f + p.y - imgH / 2f
+            val x0 = ((0f - left) / imgW).coerceIn(0f, 1f)
+            val x1 = ((vw - left) / imgW).coerceIn(0f, 1f)
+            val y0 = ((0f - top) / imgH).coerceIn(0f, 1f)
+            val y1 = ((vh - top) / imgH).coerceIn(0f, 1f)
+            val origin = Offset(x0 * size.width, y0 * size.height)
+            val frame = androidx.compose.ui.geometry.Size((x1 - x0) * size.width, (y1 - y0) * size.height)
+            drawRect(Color(0x33FFFFFF), topLeft = origin, size = frame)
+            drawRect(Color.White, topLeft = origin, size = frame, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+private fun MetaDateDialog(initialMillis: Long, onCancel: () -> Unit, onSet: (Long) -> Unit) {
+    val zone = ZoneId.systemDefault()
+    val initial = Instant.ofEpochMilli(initialMillis).atZone(zone).toLocalDateTime()
+    val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(3) }
+    val pickerTextColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Set date") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("DD", "MM", "YYYY").forEach { Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp) }
+                }
+                androidx.compose.ui.viewinterop.AndroidView(
+                    modifier = Modifier.fillMaxWidth(),
+                    factory = { ctx ->
+                        android.widget.LinearLayout(ctx).apply {
+                            orientation = android.widget.LinearLayout.HORIZONTAL
+                            gravity = android.view.Gravity.CENTER
+                            fun picker(min: Int, max: Int, current: Int, twoDigits: Boolean) = android.widget.NumberPicker(ctx).apply {
+                                minValue = min; maxValue = max; value = current
+                                wrapSelectorWheel = twoDigits
+                                if (twoDigits) setFormatter { "%02d".format(it) }
+                                descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                                if (android.os.Build.VERSION.SDK_INT >= 29) textColor = pickerTextColor
+                            }
+                            val day = picker(1, 31, initial.dayOfMonth, true)
+                            val month = picker(1, 12, initial.monthValue, true)
+                            val year = picker(1970, 2100, initial.year, false)
+                            fun fitDay() { day.maxValue = java.time.YearMonth.of(year.value, month.value).lengthOfMonth() }
+                            fitDay()
+                            day.value = initial.dayOfMonth.coerceAtMost(day.maxValue)
+                            month.setOnValueChangedListener { _, _, _ -> fitDay() }
+                            year.setOnValueChangedListener { _, _, _ -> fitDay() }
+                            pickers[0] = day; pickers[1] = month; pickers[2] = year
+                            listOf(day, month, year).forEach { addView(it, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
+                        }
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val d = pickers[0]?.value ?: initial.dayOfMonth
+                val m = pickers[1]?.value ?: initial.monthValue
+                val y = pickers[2]?.value ?: initial.year
+                val date = java.time.LocalDate.of(y, m, d.coerceAtMost(java.time.YearMonth.of(y, m).lengthOfMonth()))
+                onSet(date.atTime(initial.toLocalTime()).atZone(zone).toInstant().toEpochMilli())
+            }) { Text("SET") }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
+    )
+}
+
 @Composable
 private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1470,13 +1648,54 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
         val p = (scrollPx / with(density) { 96.dp.toPx() }).coerceIn(0f, 1f)
         return with(density) { topSpacer.toPx() + (collapsed.toPx() - topSpacer.toPx()) * p }
     }
-    fun gridFraction(): Float {
+    val tileRowsBefore = remember(groups, columns) {
+        val rows = IntArray(groups.size + 1)
+        var acc = 0
+        groups.forEachIndexed { i, g -> rows[i] = acc; acc += (g.photos.size + columns - 1) / columns }
+        rows[groups.size] = acc
+        rows
+    }
+    val rowMetrics = remember { floatArrayOf(0f, 0f) }   // heading height, tile row stride
+    fun updateRowMetrics() {
+        val items = state.layoutInfo.visibleItemsInfo
+        val photoItems = items.filter { groupStarts.binarySearch(it.index) < 0 }
+        items.firstOrNull { groupStarts.binarySearch(it.index) >= 0 }?.let { rowMetrics[0] = it.size.height.toFloat() }
+        val first = photoItems.firstOrNull()
+        if (first != null) {
+            val firstGroup = groupStarts.indexOfLast { it <= first.index }
+            val next = photoItems.firstOrNull { it.offset.y > first.offset.y && groupStarts.indexOfLast { start -> start <= it.index } == firstGroup }
+            rowMetrics[1] = if (next != null) (next.offset.y - first.offset.y).toFloat() else first.size.height.toFloat()
+        }
+        if (rowMetrics[0] == 0f) rowMetrics[0] = with(density) { 48.dp.toPx() }
+        if (rowMetrics[1] == 0f) rowMetrics[1] = with(density) { 120.dp.toPx() }
+    }
+    fun scrollMaxPx(): Float {
+        updateRowMetrics()
         val info = state.layoutInfo
-        val total = info.totalItemsCount
-        val visible = info.visibleItemsInfo.size
-        if (total <= visible || visible == 0) return 0f
-        val partial = state.firstVisibleItemScrollOffset.toFloat() / info.visibleItemsInfo.first().size.height.coerceAtLeast(1)
-        return ((state.firstVisibleItemIndex + partial) / (total - visible)).coerceIn(0f, 1f)
+        val content = groups.size * rowMetrics[0] + tileRowsBefore[groups.size] * rowMetrics[1]
+        return (content - (info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding)).coerceAtLeast(0f)
+    }
+    fun gridFraction(): Float {
+        val first = state.layoutInfo.visibleItemsInfo.firstOrNull() ?: return 0f
+        if (groups.isEmpty()) return 0f
+        val max = scrollMaxPx()
+        if (max <= 0f) return 0f
+        val g = groupStarts.indexOfLast { it <= first.index }.coerceAtLeast(0)
+        val k = first.index - groupStarts[g]
+        val within = if (k == 0) 0f else rowMetrics[0] + ((k - 1) / columns) * rowMetrics[1]
+        val px = g * rowMetrics[0] + tileRowsBefore[g] * rowMetrics[1] + within + state.firstVisibleItemScrollOffset
+        return (px / max).coerceIn(0f, 1f)
+    }
+    fun scrollToFraction(f: Float) {
+        if (groups.isEmpty()) return
+        val target = f * scrollMaxPx()
+        var g = 0
+        while (g < groups.size - 1 && (g + 1) * rowMetrics[0] + tileRowsBefore[g + 1] * rowMetrics[1] <= target) g++
+        val local = target - (g * rowMetrics[0] + tileRowsBefore[g] * rowMetrics[1])
+        if (local < rowMetrics[0]) { state.requestScrollToItem(groupStarts[g], local.toInt()); return }
+        val rowsInGroup = ((groups[g].photos.size + columns - 1) / columns - 1).coerceAtLeast(0)
+        val row = ((local - rowMetrics[0]) / rowMetrics[1]).toInt().coerceIn(0, rowsInGroup)
+        state.requestScrollToItem(groupStarts[g] + 1 + row * columns, (local - rowMetrics[0] - row * rowMetrics[1]).toInt().coerceAtLeast(0))
     }
     fun sectionLabel(): String? {
         if (groups.isEmpty()) return null
@@ -1654,14 +1873,7 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
             fraction = { gridFraction() },
             label = { sectionLabel() },
             topPx = { headerPx() }, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + bottomSpace,
-            onDragTo = { f ->
-                val info = state.layoutInfo
-                val span = (info.totalItemsCount - info.visibleItemsInfo.size).coerceAtLeast(0)
-                val target = f * span
-                val index = target.toInt().coerceIn(0, (info.totalItemsCount - 1).coerceAtLeast(0))
-                val size = info.visibleItemsInfo.firstOrNull()?.size?.height ?: 0
-                state.requestScrollToItem(index, ((target - index) * size).toInt())
-            },
+            onDragTo = { f -> scrollToFraction(f) },
             muted = muted, accent = accent,
         )
     }
@@ -1687,6 +1899,10 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
         if (!hidden) {
             val bigAnimated = com.mygallery.offline.data.MediaTypes.isAnimated(item.extension)
             AsyncImage(model = if (bigAnimated) remember(item.id) { staticFrameRequest(thumbContext, File(item.path)) } else model, contentDescription = item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(scale).clip(if (selected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)))
+            val resolutionLabel = item.resolutionTag
+            if (resolutionLabel != null && !hidden) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp)) {
+                Text(resolutionLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+            }
             if (isVideo) Box(Modifier.align(Alignment.Center).size(30.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
             }
@@ -2174,7 +2390,7 @@ private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Bo
 }
 
 @Composable
-private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit, onDynamicColors: (Boolean) -> Unit = {}) {
+private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit, onDynamicColors: (Boolean) -> Unit = {}, onMetaDate: (Boolean) -> Unit = {}) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = topInset, bottom = 24.dp)) {
         SettingsSection("Appearance", accent)
         SettingsRow("Theme", textColor, muted) {
@@ -2185,6 +2401,10 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
             SettingsRow("Match system colors", textColor, muted, "Use your wallpaper’s accent color") {
                 androidx.compose.material3.Switch(checked = prefs.dynamicColors, onCheckedChange = onDynamicColors)
             }
+        }
+        Divider(color = line)
+        SettingsRow("Use the photo’s taken date", textColor, muted, "Off: use the file’s date. Photos without a taken date use the file’s date") {
+            androidx.compose.material3.Switch(checked = prefs.useMetaDate, onCheckedChange = onMetaDate)
         }
         Divider(color = line)
         SettingsRow("Zoom level", textColor, muted, "3–5 columns by day · 6–7 by month · 8 by year") {
@@ -2401,6 +2621,7 @@ private fun ViewerScreen(
     onInfo: () -> Unit, onDelete: () -> Unit, onPhotoBounds: (Rect?) -> Unit, onDeleteTargetBounds: (Rect?) -> Unit, onMore: () -> Unit,
     onShare: () -> Unit, onEdit: () -> Unit, bg: Color,
     onRestore: () -> Unit = {}, onRestoreTargetBounds: (Rect?) -> Unit = {}, pulse: com.mygallery.offline.ui.TargetPulse? = null,
+    onSetMetaDate: (PhotoItem, Long) -> Unit = { _, _ -> },
 ) {
     val item = photos.getOrNull(index) ?: return
     DisposableEffect(item.id) { onDispose { onPhotoBounds(null); onDeleteTargetBounds(null); onRestoreTargetBounds(null) } }
@@ -2431,13 +2652,23 @@ private fun ViewerScreen(
     var pan by remember(item.id) { mutableStateOf(Offset.Zero) }
     var zoomLocal by remember(item.id) { mutableFloatStateOf(1f) }
     val zoomed by remember(item.id) { derivedStateOf { zoomLocal > 1.01f } }
+    val orientation by produceState(1, item.id) {
+        value = withContext(Dispatchers.IO) { runCatching { android.media.ExifInterface(item.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1) }
+    }
+    val swapped = orientation in 5..8
+    val displayW = if (swapped) item.height else item.width
+    val displayH = if (swapped) item.width else item.height
+    val maxZoom = if (item.isHighRes) 10f else 5f
+    var showDateDialog by remember(item.id) { mutableStateOf(false) }
+    val miniVisible by remember(item.id) { derivedStateOf { zoomLocal > 2.6f } }
     val gestureScope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val viewportWidth = maxWidth
         val viewportHeight = maxHeight
         val viewportWidthPx = with(LocalDensity.current) { viewportWidth.toPx() }
         val viewportHeightPx = with(LocalDensity.current) { viewportHeight.toPx() }
-        val imageAspect = if (item.width > 0 && item.height > 0) item.width.toFloat() / item.height.toFloat() else viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
+        if (showDateDialog) MetaDateDialog(item.dateTakenMillis, onCancel = { showDateDialog = false }, onSet = { millis -> showDateDialog = false; onSetMetaDate(item, millis) })
+        val imageAspect = if (displayW > 0 && displayH > 0) displayW.toFloat() / displayH.toFloat() else viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
         val viewportAspect = viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
         val fittedWidthPx = if (imageAspect >= viewportAspect) viewportWidthPx else viewportHeightPx * imageAspect
         val fittedHeightPx = if (imageAspect >= viewportAspect) viewportWidthPx / imageAspect else viewportHeightPx
@@ -2470,7 +2701,7 @@ private fun ViewerScreen(
                                 val centroid = event.calculateCentroid(useCurrent = false)
                                 val current = zoomLocal
                                 if (zoomChange != 1f || (current > 1f && panChange != Offset.Zero)) {
-                                    val next = (current * zoomChange).coerceIn(1f, 5f)
+                                    val next = (current * zoomChange).coerceIn(1f, maxZoom)
                                     if (next <= 1f) {
                                         zoomLocal = 1f
                                         pan = Offset.Zero
@@ -2541,7 +2772,8 @@ private fun ViewerScreen(
                             val current = zoomLocal
                             val startPan = pan
                             val start = Offset(tap.x - viewportWidthPx / 2f, tap.y - viewportHeightPx / 2f)
-                            val targetScale = if (current > 1f) 1f else 2.2f
+                            // high-resolution photos zoom in twice (2.2x, then 4.4x) before returning to fit
+                            val targetScale = if (item.isHighRes) { if (current < 1.5f) 2.2f else if (current < 3.3f) 4.4f else 1f } else { if (current > 1f) 1f else 2.2f }
                             val targetOffset = if (targetScale == 1f) Offset.Zero else {
                                 val ratio = targetScale / current.coerceAtLeast(1f)
                                 val raw = Offset(start.x - ratio * (start.x - pan.x), start.y - ratio * (start.y - pan.y))
@@ -2606,6 +2838,16 @@ private fun ViewerScreen(
             if (item.isVideo && !hidden) Box(Modifier.align(Alignment.Center).size(68.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(42.dp))
             }
+            if (!item.isVideo && !com.mygallery.offline.data.MediaTypes.isAnimated(item.extension)) {
+                ViewerDetailLayer(item, orientation, { zoomLocal }, { pan }, viewportWidthPx, viewportHeightPx, hidden) { dismissY }
+            }
+            if (!item.isVideo && displayW > 0 && displayH > 0) {
+                ViewerMiniMap(
+                    item = item, aspect = displayW.toFloat() / displayH, visible = miniVisible, zoom = { zoomLocal }, pan = { pan },
+                    vw = viewportWidthPx, vh = viewportHeightPx, fittedW = fittedWidthPx, fittedH = fittedHeightPx,
+                    modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(top = 72.dp, end = 12.dp),
+                )
+            }
         }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.TopCenter)) {
             Row(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.statusBars).padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2624,7 +2866,9 @@ private fun ViewerScreen(
         ) {
             Column(Modifier.clickable(onClick = onInfo).padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 10.dp)) {
                 InfoRow("Name", item.displayName)
-                InfoRow("Time", DateTimeFormatter.ofPattern("dd/MM/yyyy, HH:mm:ss", Locale.getDefault()).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(item.dateTakenMillis)))
+                Box(Modifier.fillMaxWidth().clickable { showDateDialog = true }) {
+                    InfoRow("Time", DateTimeFormatter.ofPattern("dd/MM/yyyy, HH:mm:ss", Locale.getDefault()).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(item.dateTakenMillis)))
+                }
                 InfoRow("Size", "${"%.1f".format(Locale.ROOT, item.sizeBytes / 1048576.0)}MB · ${item.width} × ${item.height}")
                 Text("Parameters", color = Color(0xFFA8A8A8), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .07f)).padding(horizontal = 16.dp, vertical = 12.dp)) {

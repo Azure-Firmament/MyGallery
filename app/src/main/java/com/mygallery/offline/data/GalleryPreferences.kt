@@ -63,6 +63,7 @@ data class GalleryPrefs(
     val albumShowInPhotos: Map<String, Boolean> = mapOf(GalleryAlbumIds.CAMERA to true),
     val manuallyAddedOtherAlbumNames: List<String> = emptyList(),
     val dynamicColors: Boolean = false,
+    val useMetaDate: Boolean = true,
 ) {
     /** Returns the effective setting, including the Camera-only default for previously unseen IDs. */
     fun isAlbumShownInPhotos(albumId: String): Boolean =
@@ -143,6 +144,8 @@ class GalleryPreferencesRepository(context: Context) {
 
     suspend fun setDynamicColors(enabled: Boolean) = update { it.copy(dynamicColors = enabled) }
 
+    suspend fun setUseMetaDate(enabled: Boolean) = update { it.copy(useMetaDate = enabled) }
+
     /** Accepts the theme names `dark`, `light`, or `system`; unrecognized values use system. */
     suspend fun setTheme(theme: String) =
         setTheme(GalleryTheme.fromStoredValue(theme))
@@ -198,6 +201,7 @@ private object GalleryPreferenceKeys {
     val albumShowInPhotos = stringPreferencesKey("album_show_in_photos_json")
     val manuallyAddedOtherAlbumNames = stringPreferencesKey("other_album_names_json")
     val dynamicColors = booleanPreferencesKey("dynamic_colors")
+    val useMetaDate = booleanPreferencesKey("use_meta_date")
 }
 
 private fun Preferences.toGalleryPrefs(): GalleryPrefs {
@@ -222,6 +226,7 @@ private fun Preferences.toGalleryPrefs(): GalleryPrefs {
             ?.let(::decodeStringList)
             ?: emptyList(),
         dynamicColors = this[GalleryPreferenceKeys.dynamicColors] ?: false,
+        useMetaDate = this[GalleryPreferenceKeys.useMetaDate] ?: true,
     ).normalized()
 }
 
@@ -235,6 +240,7 @@ private fun MutablePreferences.write(prefs: GalleryPrefs) {
     this[GalleryPreferenceKeys.manuallyAddedOtherAlbumNames] =
         encodeStringList(prefs.manuallyAddedOtherAlbumNames)
     this[GalleryPreferenceKeys.dynamicColors] = prefs.dynamicColors
+    this[GalleryPreferenceKeys.useMetaDate] = prefs.useMetaDate
 }
 
 private fun encodeStringList(values: List<String>): String =

@@ -77,7 +77,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
@@ -159,6 +159,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.mygallery.offline.data.isHighRes
 import com.mygallery.offline.data.BinPurgeWorker
 import com.mygallery.offline.ui.BrandSplash
+import com.mygallery.offline.ui.VideoPlayerScreen
+import com.mygallery.offline.ui.BackChevron
 import com.mygallery.offline.ui.rubber
 import com.mygallery.offline.ui.rememberElastic
 import com.mygallery.offline.ui.elastic
@@ -1520,7 +1522,7 @@ private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundatio
 @Composable
 private fun SubPageHeader(title: String, showGrid: Boolean, showSettings: Boolean = true, closeIcon: Boolean = false, textColor: Color, onBack: () -> Unit, onGrid: () -> Unit, onSettings: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(if (closeIcon) Icons.Outlined.Close else Icons.Outlined.ArrowBack, contentDescription = if (closeIcon) "Close" else "Back", tint = textColor) }
+        IconButton(onClick = onBack) { Icon(if (closeIcon) Icons.Outlined.Close else BackChevron, contentDescription = if (closeIcon) "Close" else "Back", tint = textColor) }
         Text(title, modifier = Modifier.weight(1f), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (showGrid) IconButton(onClick = onGrid) { Icon(Icons.Outlined.GridView, contentDescription = "Grid size", tint = textColor) }
         if (showSettings) IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = textColor) }
@@ -2650,6 +2652,12 @@ private fun ViewerScreen(
     var imageMetadata by remember(item.id) { mutableStateOf<ImageMetadata?>(null) }
     var videoStarted by remember(item.id) { mutableStateOf(false) }
     var videoPaused by remember(item.id) { mutableStateOf(false) }
+    val videoPosition = remember(item.id) { intArrayOf(0) }
+    var specialPlayer by remember(item.id) { mutableStateOf(false) }
+    if (specialPlayer) {
+        VideoPlayerScreen(item.path, item.dateTakenMillis, videoPosition[0], onClose = { specialPlayer = false })
+        return
+    }
     LaunchedEffect(item.id) {
         imageMetadata = if (item.isVideo) null else withContext(Dispatchers.IO) { loadImageMetadata(item.path) }
     }
@@ -2844,7 +2852,7 @@ private fun ViewerScreen(
                             ),
                     ) {
                         if (layerItem.isVideo && isCurrent && videoStarted) {
-                            VideoSurface(layerItem.path, videoPaused, onPause = { videoPaused = true }, onDone = { videoStarted = false })
+                            VideoSurface(layerItem.path, videoPaused, videoPosition, onPause = { videoPaused = true }, onDone = { videoStarted = false })
                         } else if (layerItem.isVideo) {
                             val frame = videoThumb
                             if (frame != null) AsyncImage(model = frame, contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -2878,13 +2886,16 @@ private fun ViewerScreen(
         }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.TopCenter)) {
             Row(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.statusBars).padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(BackChevron, contentDescription = "Back", tint = Color.White) }
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
                     val localDate = Instant.ofEpochMilli(item.dateTakenMillis).atZone(ZoneId.systemDefault()).toLocalDateTime()
                     Text(localDate.format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault())), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                     Text(localDate.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())), color = Color(0xFF9A9A9A), fontSize = 14.sp)
                 }
                 IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, "Info", tint = Color.White) }
+                if (item.isVideo && videoStarted) IconButton(onClick = { videoStarted = false; specialPlayer = true }) {
+                    Icon(Icons.Outlined.Slideshow, "Video player", tint = Color.White)
+                }
             }
         }
         if (showInfo) Card(
@@ -2955,7 +2966,7 @@ private fun ViewerScreen(
 private fun ViewerAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit, onBounds: (Rect?) -> Unit = {}, pulse: com.mygallery.offline.ui.TargetPulse? = null) {
     val isTarget = label == "Delete" || label == "Restore"
     DisposableEffect(label) { onDispose { if (isTarget) onBounds(null) } }
-    Column(Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp).onGloballyPositioned {
+    Column((if (label == "Play" || label == "Pause") Modifier.width(68.dp) else Modifier).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp).onGloballyPositioned {
         if (isTarget) onBounds(it.boundsInRoot())
     }, horizontalAlignment = Alignment.CenterHorizontally) {
         val tint = if (pulse != null && label == "Delete") androidx.compose.ui.graphics.lerp(Color.White, Color(0xFFE5484D), pulse.flash) else Color.White
@@ -3202,7 +3213,7 @@ private fun moveSelected(repository: GalleryRepository, ids: Set<String>, visibl
 }
 
 @Composable
-private fun VideoSurface(path: String, paused: Boolean, onPause: () -> Unit, onDone: () -> Unit) {
+private fun VideoSurface(path: String, paused: Boolean, position: IntArray, onPause: () -> Unit, onDone: () -> Unit) {
     val activity = androidx.compose.ui.platform.LocalContext.current as? androidx.activity.ComponentActivity
     DisposableEffect(activity) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -3210,6 +3221,13 @@ private fun VideoSurface(path: String, paused: Boolean, onPause: () -> Unit, onD
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    val player = remember { arrayOfNulls<android.widget.VideoView>(1) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            player[0]?.let { if (it.isPlaying) position[0] = it.currentPosition }
+            kotlinx.coroutines.delay(200)
+        }
     }
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -3222,6 +3240,7 @@ private fun VideoSurface(path: String, paused: Boolean, onPause: () -> Unit, onD
                 true
             }
             video.setVideoPath(path)
+            player[0] = video
             android.widget.FrameLayout(context).apply {
                 addView(video, android.widget.FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
             }

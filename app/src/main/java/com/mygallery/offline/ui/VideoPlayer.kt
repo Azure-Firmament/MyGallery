@@ -1,5 +1,7 @@
 package com.mygallery.offline.ui
 
+import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -12,6 +14,7 @@ import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -95,6 +99,27 @@ private fun saveFrame(frame: Bitmap): String? = runCatching {
         file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
     }.path
 }.getOrNull()
+
+private const val MY_PLAYER = "space.manus.darkplay.t148818584262950"
+
+private fun openInMyPlayer(context: Context, path: String) {
+    val view = runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+        Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "video/*")
+            .setPackage(MY_PLAYER)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }.getOrNull()
+    if (view != null && runCatching { context.startActivity(view) }.isSuccess) return
+    // it takes no video files from other apps: open the app itself, if it is there
+    val launch = context.packageManager.getLaunchIntentForPackage(MY_PLAYER)
+    if (launch != null) context.startActivity(launch)
+    Toast.makeText(
+        context,
+        if (launch != null) "My Video Player can't receive this video" else "My Video Player isn't installed",
+        Toast.LENGTH_LONG,
+    ).show()
+}
 
 private class Shot(val frame: Bitmap) {
     var path by mutableStateOf<String?>(null)
@@ -233,6 +258,9 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                 Column(Modifier.weight(1f).padding(start = 6.dp)) {
                     Text(SimpleDateFormat("d MMMM", Locale.getDefault()).format(Date(takenMillis)), color = Color.White, fontSize = 20.sp)
                     Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(takenMillis)), color = Color.Gray, fontSize = 13.sp)
+                }
+                IconButton(onClick = { openInMyPlayer(context, path) }) {
+                    Icon(Icons.Outlined.SmartDisplay, "Open in My Video Player", tint = Color.White)
                 }
                 IconButton(onClick = {
                     val at = video?.currentPosition ?: position

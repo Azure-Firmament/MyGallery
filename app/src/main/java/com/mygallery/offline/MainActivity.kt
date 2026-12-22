@@ -48,6 +48,8 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PhotoAlbum as AlbumsTabIcon
+import androidx.compose.material.icons.outlined.Image as PhotosTabIcon
 import androidx.compose.material.icons.outlined.PlayArrow as PlayArrowOutline
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.shadow
@@ -275,7 +277,7 @@ private fun GalleryApp() {
     var statusInsetStable by remember(screenCfg.orientation, screenCfg.screenHeightDp) { mutableStateOf(statusInsetCurrent) }
     if (statusInsetCurrent > statusInsetStable) statusInsetStable = statusInsetCurrent
     val statusInset = statusInsetStable
-    val rootCollapsedHeader = statusInset + (minOf(screenCfg.screenWidthDp, screenCfg.screenHeightDp) * .1872f - 24f).dp
+    val rootCollapsedHeader = statusInset + 64.dp
 
     var splash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -713,6 +715,7 @@ private fun GalleryApp() {
                     when (page) {
                         Page.PHOTOS, Page.ALBUMS -> HorizontalPager(
                             state = rootPagerState,
+                            flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(rootPagerState, snapAnimationSpec = tween(450)),
                             modifier = Modifier.fillMaxSize(),
                             beyondViewportPageCount = 1,
                             userScrollEnabled = !selectionMode,
@@ -728,9 +731,9 @@ private fun GalleryApp() {
                                 hiddenIds = hiddenPhotoIds,
                                 onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
                                 selectionMode = selectedPhotos.isNotEmpty(),
-                                topSpacer = if (selectionMode) statusInset + 64.dp else statusInset + 128.dp,
+                                topSpacer = statusInset + 64.dp,
                                 collapsedHeader = if (selectionMode) null else rootCollapsedHeader, reveal = reveal,
-                                bottomSpace = if (selectionMode) 78.dp else 16.dp,
+                                bottomSpace = if (selectionMode) 78.dp else 88.dp,
                                 muted = muted, textColor = textColor, accent = accent, line = line,
                                 onTap = { item ->
                                     if (selectedPhotos.isNotEmpty()) { if (!selectedPhotos.remove(item.id)) selectedPhotos.add(item.id) }
@@ -755,7 +758,7 @@ private fun GalleryApp() {
                                 inOtherScreen = false,
                                 selected = selectedAlbums,
                                 selectedMode = selectedAlbums.isNotEmpty(),
-                                topSpacer = if (selectionMode) statusInset + 64.dp else statusInset + 128.dp,
+                                topSpacer = statusInset + 64.dp,
                                 collapsedHeader = if (selectionMode) null else rootCollapsedHeader,
                                 bg = bg, textColor = textColor, muted = muted, accent = accent, line = line,
                                 binCount = binPhotos.size,
@@ -844,14 +847,11 @@ private fun GalleryApp() {
                         Page.MOVE_COPY -> Unit
                     }
 
-                    if (page in setOf(Page.PHOTOS, Page.ALBUMS) && !selectionMode) Box(Modifier.fillMaxSize().graphicsLayer {
-                        val pull = (if (rootPagerState.currentPage == 0) photoElastic else albumElastic).pull
-                        translationY = rubber(pull.coerceAtLeast(0f), size.height * .43f - (statusInset + 128.dp).toPx())
-                    }) { RootHeader(
+                    if (page in setOf(Page.PHOTOS, Page.ALBUMS) && !selectionMode) Box(Modifier.fillMaxSize()) { RootHeader(
                         selectedTab = if (page == Page.ALBUMS) Page.ALBUMS else Page.PHOTOS,
                         pagerState = rootPagerState, photoScroll = photoScroll, albumScroll = albumScroll, statusInset = statusInset,
-                        onPhotos = { if (page == Page.PHOTOS) scope.launch { photoGridState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(220)) } },
-                        onAlbums = { if (page == Page.ALBUMS) scope.launch { albumListState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(1, animationSpec = tween(220)) } },
+                        onPhotos = { if (page == Page.PHOTOS) scope.launch { photoGridState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(450)) } },
+                        onAlbums = { if (page == Page.ALBUMS) scope.launch { albumListState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(1, animationSpec = tween(450)) } },
                         onGrid = { if (page == Page.PHOTOS) scope.launch { prefRepository.cycleColumns() } else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { page = Page.SETTINGS },
                         onAdd = { textInput = ""; dialog = "new_album" },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
@@ -1467,73 +1467,43 @@ private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
 
 @Composable
 private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color, onAdd: () -> Unit = {}) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(statusInset + 128.dp)) {
-        val w = maxWidth
-        val shortSide = androidx.compose.ui.platform.LocalConfiguration.current.let { minOf(it.screenWidthDp, it.screenHeightDp) }
-        val ws = shortSide.dp
-        fun collapse(): Float {
-            val swipe = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
-            val photos = photoScroll.value.coerceIn(0f, 1f)
-            val albums = albumScroll.value.coerceIn(0f, 1f)
-            return (photos + (albums - photos) * swipe).coerceIn(0f, 1f)
+    Box(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().background(bg).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.top_logo), "MyGallery", Modifier.size(36.dp))
+            Spacer(Modifier.weight(1f))
+            if (selectedTab != Page.PHOTOS) IconButton(onClick = onAdd) { Icon(Icons.Outlined.Add, "New album", tint = textColor) }
+            IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort) {
+                Icon(if (selectedTab == Page.PHOTOS) Icons.Outlined.GridView else Icons.Outlined.Sort, if (selectedTab == Page.PHOTOS) "Grid size" else "Sort", tint = textColor)
+            }
+            IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings", tint = textColor) }
         }
-        Box(Modifier.fillMaxWidth().height(statusInset + 128.dp).graphicsLayer {
-            val p = collapse()
-            val expandedHeight = statusInset.toPx() + 128.dp.toPx()
-            val collapsedHeight = statusInset.toPx() + (ws * .1872f - 24.dp).toPx()
-            scaleY = (expandedHeight + (collapsedHeight - expandedHeight) * p) / expandedHeight
-            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
-        }.background(bg))
-
-        val collapsedLook by remember { derivedStateOf { collapse() >= 0.5f } }
-        val headingWeight = if (collapsedLook) FontWeight.Medium else FontWeight.Light
-        val inactiveColor = Color(0xFF777777)
-        val activeColor = if (collapsedLook) accent else textColor
-        fun headingModifier(isAlbums: Boolean): Modifier {
-            val expandedX = if (isAlbums) 142.dp else 29.2.dp
-            val collapsedX = w / 2 - 44.dp - ws * .1775f + (if (isAlbums) ws * .245f else 0.dp)
-            return Modifier.offset {
-                val p = collapse()
-                val x = expandedX + (collapsedX - expandedX) * p
-                val expandedY = statusInset + 71.5.dp
-                val collapsedY = statusInset + (ws * .0592f - 12.dp)
-                val y = expandedY + (collapsedY - expandedY) * p
-                IntOffset(x.roundToPx(), y.roundToPx())
-            }.graphicsLayer {
-                val p = collapse()
-                val endSize = ws.value * .0578f
-                val scale = (32f + (endSize - 32f) * p) / 32f
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+        // 0 = Photos, 1 = Albums; follows the finger while swiping
+        val f = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+        Box(
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp)
+                .clip(RoundedCornerShape(50)).background(androidx.compose.ui.graphics.lerp(bg, textColor, .12f)).padding(6.dp),
+        ) {
+            Box(Modifier.offset(x = 92.dp * f).size(128.dp, 44.dp).clip(RoundedCornerShape(50)).background(accent))
+            Row {
+                SwitcherTab("Photos", Icons.Outlined.PhotosTabIcon, 1f - f, textColor, onPhotos)
+                SwitcherTab("Albums", Icons.Outlined.AlbumsTabIcon, f, textColor, onAlbums)
             }
         }
-        fun activeBand(isAlbums: Boolean): Modifier = Modifier.drawWithContent {
-            val swipe = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
-            val contentScope = this
-            if (isAlbums) clipRect(left = 0f, right = size.width * swipe) { contentScope.drawContent() }
-            else clipRect(left = size.width * swipe, right = size.width) { contentScope.drawContent() }
-        }
-        Text("Photos", modifier = headingModifier(false).clickable(onClick = onPhotos), color = inactiveColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
-        Text("Albums", modifier = headingModifier(true).clickable(onClick = onAlbums), color = inactiveColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
-        Text("Photos", modifier = headingModifier(false).then(activeBand(false)), color = activeColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
-        Text("Albums", modifier = headingModifier(true).then(activeBand(true)), color = activeColor, fontSize = 32.sp, fontWeight = headingWeight, maxLines = 1)
+    }
+}
 
-        val buttonY = Modifier.offset {
-            val p = collapse()
-            val expanded = 75.5.dp
-            val collapsed = ws * .0936f - 24.dp
-            IntOffset(0, (statusInset + expanded + (collapsed - expanded) * p - 8.dp).roundToPx())
-        }
-        if (selectedTab != Page.PHOTOS) IconButton(onClick = onAdd, modifier = Modifier.align(Alignment.TopEnd).padding(end = 48.dp).then(buttonY).size(40.dp)) {
-            Icon(Icons.Outlined.Add, contentDescription = "New album", tint = textColor)
-        }
-        IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort, modifier = Modifier.align(Alignment.TopEnd).padding(end = if (selectedTab == Page.PHOTOS) 48.dp else 92.dp).then(buttonY).size(40.dp)) {
-            Icon(if (selectedTab == Page.PHOTOS) Icons.Outlined.GridView else Icons.Outlined.Sort, contentDescription = if (selectedTab == Page.PHOTOS) "Grid size" else "Sort albums", tint = textColor)
-        }
-        IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp).then(buttonY).size(40.dp)) {
-            Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = textColor)
-        }
+@Composable
+private fun SwitcherTab(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, on: Float, textColor: Color, onClick: () -> Unit) {
+    val tint = androidx.compose.ui.graphics.lerp(textColor, Color.White, on)
+    Row(
+        Modifier.size((92f + 36f * on).dp, 44.dp).clip(RoundedCornerShape(50)).clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (on > 0.05f) Icon(icon, null, tint = tint.copy(alpha = on), modifier = Modifier.padding(end = (8f * on).dp).size((20f * on).dp))
+        Text(label, color = tint, fontSize = 15.sp, maxLines = 1)
     }
 }
 
@@ -1996,7 +1966,7 @@ private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.Lazy
     val moreForBoard = if (pickerMode) sortedMore + sortedOther else sortedMore
     var viewport by remember { mutableStateOf(Rect.Zero) }
     Box(Modifier.fillMaxSize().onGloballyPositioned { viewport = it.boundsInRoot() }) {
-        LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize().elastic(elastic, collapsedHeader != null), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else 8.dp)) {
+        LazyColumn(state = scrollState, modifier = Modifier.fillMaxSize().elastic(elastic, collapsedHeader != null), contentPadding = PaddingValues(top = topSpacer, bottom = if (selectedMode) 78.dp else if (collapsedHeader != null) 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 8.dp)) {
             if (!inOtherScreen) {
                 item(key = "board") {
                     AlbumsBoard(
@@ -2042,7 +2012,7 @@ private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.Lazy
                     expanded + (with(listDensity) { collapsed.toPx() } - expanded) * p
                 }
             },
-            bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + (if (selectedMode) 78.dp else 8.dp),
+            bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + (if (selectedMode) 78.dp else if (collapsedHeader != null) 88.dp else 8.dp),
             onDragTo = { f -> scrollState.requestScrollToItem(0, (f * listMaxOffset()).toInt()) },
             muted = muted, accent = accent,
         )

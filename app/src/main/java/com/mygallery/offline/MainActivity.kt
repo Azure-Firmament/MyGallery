@@ -47,6 +47,8 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow as PlayArrowOutline
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -2646,6 +2648,8 @@ private fun ViewerScreen(
     val item = photos.getOrNull(index) ?: return
     DisposableEffect(item.id) { onDispose { onPhotoBounds(null); onDeleteTargetBounds(null); onRestoreTargetBounds(null) } }
     var imageMetadata by remember(item.id) { mutableStateOf<ImageMetadata?>(null) }
+    var videoStarted by remember(item.id) { mutableStateOf(false) }
+    var videoPaused by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(item.id) {
         imageMetadata = if (item.isVideo) null else withContext(Dispatchers.IO) { loadImageMetadata(item.path) }
     }
@@ -2839,7 +2843,9 @@ private fun ViewerScreen(
                                 } else Modifier,
                             ),
                     ) {
-                        if (layerItem.isVideo) {
+                        if (layerItem.isVideo && isCurrent && videoStarted) {
+                            VideoSurface(layerItem.path, videoPaused, onPause = { videoPaused = true }, onDone = { videoStarted = false })
+                        } else if (layerItem.isVideo) {
                             val frame = videoThumb
                             if (frame != null) AsyncImage(model = frame, contentDescription = layerItem.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                         } else {
@@ -2855,7 +2861,8 @@ private fun ViewerScreen(
                     }
                 }
             }
-            if (item.isVideo && !hidden) Box(Modifier.align(Alignment.Center).size(68.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+            if (item.isVideo && !hidden && !videoStarted) Box(Modifier.align(Alignment.Center).size(68.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000))
+                .clickable(enabled = !item.isTrashed) { videoPaused = false; videoStarted = true }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(42.dp))
             }
             if (!item.isVideo && !com.mygallery.offline.data.MediaTypes.isAnimated(item.extension)) {
@@ -2933,7 +2940,8 @@ private fun ViewerScreen(
                         ViewerAction("Delete", Icons.Outlined.Delete, onDelete, onBounds = onDeleteTargetBounds, pulse = pulse)
                     } else {
                         ViewerAction("Share", Icons.Outlined.Share, onShare)
-                        if (!item.isVideo) ViewerAction("Edit", Icons.Outlined.Edit, onEdit)
+                        ViewerAction("Edit", Icons.Outlined.Edit, onEdit)
+                        if (item.isVideo && videoStarted) ViewerAction(if (videoPaused) "Play" else "Pause", if (videoPaused) Icons.Outlined.PlayArrowOutline else Icons.Outlined.Pause, { videoPaused = !videoPaused })
                         ViewerAction("Delete", Icons.Outlined.Delete, onDelete, onBounds = onDeleteTargetBounds, pulse = pulse)
                         ViewerAction("More", Icons.Outlined.MoreVert, onMore)
                     }
@@ -3169,9 +3177,9 @@ private fun editPhoto(context: android.content.Context, item: PhotoItem?) {
     if (item == null) return
     runCatching {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(item.path))
-        val intent = Intent(Intent.ACTION_EDIT).apply { setDataAndType(uri, "image/*"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        context.startActivity(Intent.createChooser(intent, "Edit photo"))
-    }.onFailure { Toast.makeText(context, "No photo editor is available", Toast.LENGTH_SHORT).show() }
+        val intent = Intent(Intent.ACTION_EDIT).apply { setDataAndType(uri, if (item.isVideo) "video/*" else "image/*"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        context.startActivity(Intent.createChooser(intent, if (item.isVideo) "Edit video" else "Edit photo"))
+    }.onFailure { Toast.makeText(context, "No editor is available", Toast.LENGTH_SHORT).show() }
 }
 
 private fun openLens(context: android.content.Context, item: PhotoItem?, toast: (String) -> Unit) {
@@ -3191,4 +3199,37 @@ private fun moveSelected(repository: GalleryRepository, ids: Set<String>, visibl
             .onSuccess { clear(); refresh(); toast(if (copy) "Copied to ${destination.name}" else "Moved to ${destination.name}") }
             .onFailure { if (it is CancellationException) throw it; toast(it.message ?: "Could not move photos") }
     }
+}
+
+@Composable
+private fun VideoSurface(path: String, paused: Boolean, onPause: () -> Unit, onDone: () -> Unit) {
+    val activity = androidx.compose.ui.platform.LocalContext.current as? androidx.activity.ComponentActivity
+    DisposableEffect(activity) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) onPause()
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { context ->
+            val video = android.widget.VideoView(context)
+            video.setOnCompletionListener { onDone() }
+            video.setOnErrorListener { _, _, _ ->
+                Toast.makeText(context, "This video can't be played", Toast.LENGTH_SHORT).show()
+                onDone()
+                true
+            }
+            video.setVideoPath(path)
+            android.widget.FrameLayout(context).apply {
+                addView(video, android.widget.FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
+            }
+        },
+        update = { frame ->
+            val video = frame.getChildAt(0) as android.widget.VideoView
+            if (paused) video.pause() else video.start()
+        },
+        onRelease = { frame -> (frame.getChildAt(0) as android.widget.VideoView).stopPlayback() },
+    )
 }

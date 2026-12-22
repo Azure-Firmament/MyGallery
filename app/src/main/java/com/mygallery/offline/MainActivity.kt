@@ -952,6 +952,18 @@ private fun GalleryApp() {
                     showInfo = viewerInfo, zoom = viewerZoom,
                     hidden = viewerItems.getOrNull(viewerIndex)?.id in hiddenPhotoIds,
                     onBack = { viewerItems = emptyList(); viewerInfo = false; viewerZoom = 1f },
+                    onOpenShot = { path, w, h ->
+                        val file = File(path)
+                        val shotItem = PhotoItem(
+                            id = path, path = path, displayName = file.nameWithoutExtension, album = "MyGallery",
+                            albumPath = file.parent.orEmpty(), dateTakenMillis = file.lastModified(), sizeBytes = file.length(),
+                            width = w, height = h, modifiedAtMillis = file.lastModified(),
+                        )
+                        val at = viewerIndex.coerceIn(0, viewerItems.size)
+                        viewerItems = viewerItems.take(at) + shotItem + viewerItems.drop(at)
+                        viewerIndex = at
+                        doRefresh()
+                    },
                     onIndex = { viewerIndex = it; viewerZoom = 1f; viewerInfo = false },
                     onZoom = { viewerZoom = it }, onInfo = { viewerInfo = !viewerInfo },
                     onDelete = {
@@ -2647,7 +2659,7 @@ private fun StripThumb(item: PhotoItem, imageWidth: Dp, onClick: () -> Unit) {
 @Composable
 private fun ViewerScreen(
     photos: List<PhotoItem>, index: Int, showInfo: Boolean, zoom: Float, hidden: Boolean,
-    onBack: () -> Unit, onIndex: (Int) -> Unit, onZoom: (Float) -> Unit,
+    onBack: () -> Unit, onOpenShot: (String, Int, Int) -> Unit, onIndex: (Int) -> Unit, onZoom: (Float) -> Unit,
     onInfo: () -> Unit, onDelete: () -> Unit, onPhotoBounds: (Rect?) -> Unit, onDeleteTargetBounds: (Rect?) -> Unit, onMore: () -> Unit,
     onShare: () -> Unit, onEdit: () -> Unit, bg: Color,
     onRestore: () -> Unit = {}, onRestoreTargetBounds: (Rect?) -> Unit = {}, pulse: com.mygallery.offline.ui.TargetPulse? = null,
@@ -2661,7 +2673,7 @@ private fun ViewerScreen(
     val videoState = remember(item.id) { VideoState() }
     var specialPlayer by remember(item.id) { mutableStateOf(false) }
     if (specialPlayer) {
-        VideoPlayerScreen(item.path, item.dateTakenMillis, videoState.position, onClose = { specialPlayer = false })
+        VideoPlayerScreen(item.path, item.dateTakenMillis, videoState.position, onClose = { specialPlayer = false }, onOpenShot = onOpenShot)
         return
     }
     LaunchedEffect(item.id) {

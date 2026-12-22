@@ -13,6 +13,13 @@ import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.border
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -71,23 +78,88 @@ val BackChevron: ImageVector = ImageVector.Builder("BackChevron", 24.dp, 24.dp, 
 
 private fun clock(ms: Int) = "%02d:%02d".format(ms / 60000, ms / 1000 % 60)
 
-private fun saveFrame(path: String, ms: Int): String? = runCatching {
+private fun grabFrame(path: String, ms: Int): Bitmap? = runCatching {
     val retriever = MediaMetadataRetriever()
     try {
         retriever.setDataSource(path)
-        val frame = retriever.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)!!
-        val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "MyGallery")
-        folder.mkdirs()
-        File(folder, "Frame_${System.currentTimeMillis()}.jpg").also { file ->
-            file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-        }.path
+        retriever.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
     } finally {
         retriever.release()
     }
 }.getOrNull()
 
+private fun saveFrame(frame: Bitmap): String? = runCatching {
+    val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "MyGallery")
+    folder.mkdirs()
+    File(folder, "Frame_${System.currentTimeMillis()}.jpg").also { file ->
+        file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+    }.path
+}.getOrNull()
+
+private class Shot(val frame: Bitmap) {
+    var path by mutableStateOf<String?>(null)
+}
+
+/** Preview of a capture: shrinks from full screen into the top right corner, then leaves to the right. */
 @Composable
-fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: () -> Unit) {
+private fun CaptureWindow(shot: Shot, leaving: Boolean, onBounds: (Rect) -> Unit, onDismiss: () -> Unit, onGone: () -> Unit, onOpen: () -> Unit) {
+    val shrink = remember(shot) { Animatable(0f) }
+    val exit = remember(shot) { Animatable(0f) }
+    var dragged by remember(shot) { mutableFloatStateOf(0f) }
+    val dismiss by rememberUpdatedState(onDismiss)
+    val open by rememberUpdatedState(onOpen)
+    LaunchedEffect(shot) {
+        shrink.animateTo(1f, tween(380, easing = CubicBezierEasing(.2f, .8f, .2f, 1f)))
+        delay(1620)
+        dismiss()
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val fullW = constraints.maxWidth.toFloat()
+        val fullH = constraints.maxHeight.toFloat()
+        val density = LocalDensity.current
+        val top = with(density) { 96.dp.toPx() } + WindowInsets.safeDrawing.getTop(density)
+        val margin = with(density) { 13.dp.toPx() }
+        val ratio = shot.frame.width.toFloat() / shot.frame.height.coerceAtLeast(1)
+        // fit the video's own shape inside a corner box
+        val width = minOf(minOf(fullW, fullH) * .42f, maxOf(fullW, fullH) * .24f * ratio)
+        val height = width / ratio
+        val left = fullW - width - margin
+        LaunchedEffect(leaving) {
+            if (leaving) {
+                exit.animateTo(fullW - left, tween(260, easing = FastOutLinearInEasing))
+                onGone()
+            }
+        }
+        val t = shrink.value
+        LaunchedEffect(left, top, width, height) { onBounds(Rect(left, top, left + width, top + height)) }
+        Box(
+            Modifier
+                .offset { IntOffset((left * t + dragged + exit.value).roundToInt(), (top * t).roundToInt()) }
+                .size(with(density) { (fullW + (width - fullW) * t).toDp() }, with(density) { (fullH + (height - fullH) * t).toDp() })
+                .background(Color.Black)
+                .border(3.dp, Color.White)
+                .padding(3.dp)
+                .pointerInput(shot) { detectTapGestures { open() } }
+                .pointerInput(shot) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { if (dragged > 24.dp.toPx()) dismiss() else dragged = 0f },
+                        onDragCancel = { dragged = 0f },
+                    ) { change, amount ->
+                        change.consume()
+                        dragged = (dragged + amount).coerceAtLeast(0f)
+                    }
+                },
+        ) {
+            Image(shot.frame.asImageBitmap(), "Screenshot", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+@Composable
+fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: () -> Unit, onOpenShot: (String, Int, Int) -> Unit) {
+    var shot by remember { mutableStateOf<Shot?>(null) }
+    var leaving by remember { mutableStateOf(false) }
+    var shotBounds by remember { mutableStateOf(Rect.Zero) }
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val scope = rememberCoroutineScope()
@@ -121,6 +193,13 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
     }
     Box(
         Modifier.fillMaxSize().background(Color.Black)
+            .pointerInput(Unit) {
+                // any touch outside the capture window sends it away
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (shot != null && !shotBounds.contains(down.position)) leaving = true
+                }
+            }
             .clickable(remember { MutableInteractionSource() }, null) { controls = !controls },
     ) {
         AndroidView(
@@ -158,9 +237,21 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                 IconButton(onClick = {
                     val at = video?.currentPosition ?: position
                     scope.launch {
-                        val saved = withContext(Dispatchers.IO) { saveFrame(path, at) }
-                        if (saved != null) MediaScannerConnection.scanFile(context, arrayOf(saved), null, null)
-                        Toast.makeText(context, if (saved != null) "Saved to Pictures/MyGallery" else "Couldn't save the frame", Toast.LENGTH_SHORT).show()
+                        val frame = withContext(Dispatchers.IO) { grabFrame(path, at) }
+                        if (frame == null) {
+                            Toast.makeText(context, "Couldn't capture the frame", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        val next = Shot(frame)
+                        leaving = false
+                        shot = next
+                        val saved = withContext(Dispatchers.IO) { saveFrame(frame) }
+                        if (saved != null) {
+                            next.path = saved
+                            MediaScannerConnection.scanFile(context, arrayOf(saved), null, null)
+                        } else {
+                            Toast.makeText(context, "Couldn't save the frame", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }) { Icon(Icons.Outlined.PhotoCamera, "Capture frame", tint = Color.White) }
             }
@@ -182,6 +273,15 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                     playing = !playing
                 }) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(34.dp)) }
             }
+        }
+        shot?.let { current ->
+            CaptureWindow(
+                current, leaving,
+                onBounds = { shotBounds = it },
+                onDismiss = { leaving = true },
+                onGone = { shot = null; leaving = false },
+                onOpen = { current.path?.let { onOpenShot(it, current.frame.width, current.frame.height) } },
+            )
         }
     }
 }

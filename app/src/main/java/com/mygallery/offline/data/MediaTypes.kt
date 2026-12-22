@@ -15,3 +15,11 @@ object MediaTypes {
 }
 
 val PhotoItem.isVideo: Boolean get() = MediaTypes.isVideo(extension)
+
+/** Longest side in pixels (the displayed orientation does not change it). */
+val PhotoItem.longestSide: Int get() = maxOf(width, height)
+
+/** 4K and up: these photos get a resolution tag, a second double-tap zoom level and a detail layer. */
+val PhotoItem.isHighRes: Boolean get() = !isVideo && !MediaTypes.isAnimated(extension) && longestSide >= 3500
+
+val PhotoItem.resolutionTag: String? get() = if (isHighRes) "${Math.round(longestSide / 1000f)}K" else null

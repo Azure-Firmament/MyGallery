@@ -20,6 +20,7 @@ object PhotoListCache {
                     album = a.getString(3), albumPath = a.getString(4), dateTakenMillis = a.getLong(5),
                     sizeBytes = a.getLong(6), width = a.getInt(7), height = a.getInt(8),
                     modifiedAtMillis = a.getLong(9), extension = a.getString(10),
+                    metaDateMillis = if (a.length() > 11) a.getLong(11) else 0L,
                 )
             }
             out
@@ -35,7 +36,7 @@ object PhotoListCache {
                 array.put(
                     JSONArray().put(it.id).put(it.path).put(it.displayName).put(it.album).put(it.albumPath)
                         .put(it.dateTakenMillis).put(it.sizeBytes).put(it.width).put(it.height)
-                        .put(it.modifiedAtMillis).put(it.extension),
+                        .put(it.modifiedAtMillis).put(it.extension).put(it.metaDateMillis),
                 )
             }
             val dir = context.applicationContext.filesDir

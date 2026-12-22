@@ -45,6 +45,8 @@ data class PhotoItem(
     val originalPath: String? = null,
     val trashedAtMillis: Long? = null,
     val extension: String = File(path).extension,
+    /** EXIF taken date; -1 when the file has none, 0 when it has not been read yet. */
+    val metaDateMillis: Long = 0L,
 )
 
 /** A folder-backed album; [path] is the unique identity, even for duplicate folder names. */
@@ -417,6 +419,8 @@ class GalleryRepository(private val context: Context) {
                     val length = child.length()
                     val before = previous[absolute]
                     // unchanged files reuse the cached size so a rescan does not reopen every image
+                    val unchanged = before != null && before.modifiedAtMillis == modified && before.sizeBytes == length
+                    val metaDate = if (unchanged && before!!.metaDateMillis != 0L) before.metaDateMillis else exifDateMillis(child)
                     val (width, height) = if (before != null && before.modifiedAtMillis == modified && before.sizeBytes == length && before.width > 0 && before.height > 0) before.width to before.height else imageDimensions(child)
                     found += PhotoItem(
                         id = photoId(child), path = absolute,
@@ -424,7 +428,7 @@ class GalleryRepository(private val context: Context) {
                         album = child.parentFile?.name.orEmpty(), albumPath = child.parentFile?.canonicalPath.orEmpty(),
                         dateTakenMillis = dateTakenByPath[absolute] ?: modified,
                         sizeBytes = length, width = width, height = height,
-                        modifiedAtMillis = modified, extension = child.extension,
+                        modifiedAtMillis = modified, extension = child.extension, metaDateMillis = metaDate,
                     )
                 }
             }
@@ -472,7 +476,7 @@ class GalleryRepository(private val context: Context) {
                     sizeBytes = cursor.longOrZero(sizeIndex).takeIf { it > 0 } ?: file.length(),
                     width = bounds?.first ?: cursor.intOrZero(widthIndex),
                     height = bounds?.second ?: cursor.intOrZero(heightIndex),
-                    modifiedAtMillis = modified, extension = file.extension,
+                    modifiedAtMillis = modified, extension = file.extension, metaDateMillis = taken,
                 )
             }
         }
@@ -523,6 +527,21 @@ class GalleryRepository(private val context: Context) {
             directory = directory.parentFile
         }
         return false
+    }
+
+    /** The date inside the picture file (EXIF), or -1 when there is none. */
+    private fun exifDateMillis(file: File): Long {
+        if (MediaTypes.isVideo(file.extension) || MediaTypes.isAnimated(file.extension)) return -1L
+        return try {
+            val exif = androidx.exifinterface.media.ExifInterface(file.path)
+            val text = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_DIGITIZED)
+                ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME)
+                ?: return -1L
+            java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(text.trim())?.time?.takeIf { it > 0L } ?: -1L
+        } catch (_: Throwable) {
+            -1L
+        }
     }
 
     private fun imageDimensions(file: File): Pair<Int, Int> {

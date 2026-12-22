@@ -12,6 +12,15 @@ import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -39,12 +48,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** The thin rounded "<" used by every back button. */
 val BackChevron: ImageVector = ImageVector.Builder("BackChevron", 24.dp, 24.dp, 24f, 24f).apply {
@@ -167,5 +178,86 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                 }) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(34.dp)) }
             }
         }
+    }
+}
+
+class VideoState {
+    var position by mutableIntStateOf(0)
+    var duration by mutableIntStateOf(0)
+    var view: VideoView? = null
+    var scrubbing = false
+}
+
+val SvpIcon: ImageVector = ImageVector.Builder("Svp", 24.dp, 24.dp, 24f, 24f).apply {
+    path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineJoin = StrokeJoin.Round) {
+        moveTo(3f, 5f); lineTo(21f, 5f); lineTo(21f, 19f); lineTo(3f, 19f); close()
+    }
+    path(fill = SolidColor(Color.Black)) { moveTo(10f, 8.5f); lineTo(16f, 12f); lineTo(10f, 15.5f); close() }
+}.build()
+
+/** Frames of the playing video, sliding under a line fixed in the middle of the screen. */
+@Composable
+fun VideoTimeline(path: String, state: VideoState, paused: Boolean, modifier: Modifier = Modifier) {
+    val duration = state.duration
+    val count = (duration / 3000).coerceIn(6, 60)
+    val frames = remember(path, count) { mutableStateListOf<ImageBitmap?>().apply { repeat(count) { add(null) } } }
+    LaunchedEffect(path, count, duration > 0) {
+        if (duration <= 0) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(path)
+                for (i in 0 until count) {
+                    ensureActive()
+                    val frame = retriever.getFrameAtTime(duration * 1000L * i / count) ?: continue
+                    val height = 90
+                    val width = (frame.width * height / frame.height).coerceAtLeast(1)
+                    frames[i] = Bitmap.createScaledBitmap(frame, width, height, true).asImageBitmap()
+                }
+            } catch (e: RuntimeException) {
+                // unreadable video: the strip stays empty
+            } finally {
+                retriever.release()
+            }
+        }
+    }
+    val currentPaused by rememberUpdatedState(paused)
+    val thumb = 70.dp
+    val stripPx = with(LocalDensity.current) { thumb.toPx() } * count
+    BoxWithConstraints(
+        modifier.clipToBounds().pointerInput(path, stripPx) {
+            val finish = {
+                state.scrubbing = false
+                if (!currentPaused) state.view?.start()
+                Unit
+            }
+            detectHorizontalDragGestures(
+                onDragStart = { state.scrubbing = true; state.view?.pause() },
+                onDragEnd = finish,
+                onDragCancel = finish,
+            ) { change, amount ->
+                change.consume()
+                if (state.duration > 0) {
+                    state.position = (state.position - amount / stripPx * state.duration).roundToInt().coerceIn(0, state.duration)
+                    state.view?.seekTo(state.position)
+                }
+            }
+        },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val middle = constraints.maxWidth / 2f
+        Row(
+            Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset {
+                val fraction = if (state.duration > 0) state.position.toFloat() / state.duration else 0f
+                IntOffset((middle - fraction * stripPx).roundToInt(), 0)
+            },
+        ) {
+            frames.forEach { frame ->
+                Box(Modifier.size(thumb, 30.dp).background(Color(0xFF222222))) {
+                    if (frame != null) Image(frame, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+        Box(Modifier.align(Alignment.Center).width(2.dp).height(32.dp).background(Color.White))
     }
 }

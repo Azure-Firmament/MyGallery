@@ -3,6 +3,7 @@ package com.mygallery.offline.ui
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.media.MediaScannerConnection
 import android.os.Environment
 import android.view.Gravity
@@ -12,6 +13,10 @@ import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
@@ -186,6 +191,29 @@ class VideoState {
     var duration by mutableIntStateOf(0)
     var view: VideoView? = null
     var scrubbing = false
+    private var player: MediaPlayer? = null
+    private var busy = false
+    private var pending = -1
+
+    fun attach(mp: MediaPlayer) {
+        player = mp
+        busy = false
+        pending = -1
+        mp.setOnSeekCompleteListener {
+            busy = false
+            if (pending >= 0) { val next = pending; pending = -1; seek(next) }
+        }
+    }
+
+    fun detach() { player = null; view = null }
+
+    /** Exact seek (VideoView alone jumps back to the last key frame); one at a time, latest wins. */
+    fun seek(ms: Int) {
+        val mp = player ?: return
+        if (busy) { pending = ms; return }
+        busy = true
+        mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST)
+    }
 }
 
 val SvpIcon: ImageVector = ImageVector.Builder("Svp", 24.dp, 24.dp, 24f, 24f).apply {
@@ -205,6 +233,12 @@ fun VideoTimeline(
     // how far the finger has gone past either end of the video, into the neighbouring photos
     var over by remember(path) { mutableFloatStateOf(0f) }
     val currentStep by rememberUpdatedState(onStep)
+    // the time stamp shows only while the timeline is being touched, and briefly after
+    var touching by remember(path) { mutableStateOf(false) }
+    var stamp by remember(path) { mutableStateOf(false) }
+    LaunchedEffect(touching) {
+        if (touching) stamp = true else if (stamp) { delay(1500); stamp = false }
+    }
     val duration = state.duration
     val count = (duration / 3000).coerceIn(6, 60)
     val frames = remember(path, count) { mutableStateListOf<ImageBitmap?>().apply { repeat(count) { add(null) } } }
@@ -231,8 +265,19 @@ fun VideoTimeline(
     val currentPaused by rememberUpdatedState(paused)
     val thumb = 70.dp
     val stripPx = with(LocalDensity.current) { thumb.toPx() } * count
+    Box(modifier, contentAlignment = Alignment.Center) {
     BoxWithConstraints(
-        modifier.clipToBounds().pointerInput(path, stripPx) {
+        Modifier.fillMaxSize().clipToBounds().pointerInput(path) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                touching = true
+                try {
+                    do { val event = awaitPointerEvent(PointerEventPass.Initial) } while (event.changes.any { it.pressed })
+                } finally {
+                    touching = false
+                }
+            }
+        }.pointerInput(path, stripPx) {
             val finish = {
                 val past = kotlin.math.abs(over)
                 if (past > 26.dp.toPx()) {
@@ -255,7 +300,7 @@ fun VideoTimeline(
                     val inside = target.coerceIn(0f, stripPx)
                     over = target - inside
                     state.position = (inside / stripPx * state.duration).roundToInt()
-                    state.view?.seekTo(state.position)
+                    state.seek(state.position)
                 }
             }
         },
@@ -287,6 +332,14 @@ fun VideoTimeline(
             }
         }
         Box(Modifier.align(Alignment.Center).width(2.dp).height(32.dp).background(Color.White))
+    }
+        if (stamp) Row(
+            Modifier.align(Alignment.TopCenter).offset(y = (-38).dp)
+                .background(Color(0xFF1C1C1C), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(clock(state.position), color = Color.White, fontSize = 13.sp)
+            Text("/" + clock(duration), color = Color.Gray, fontSize = 13.sp)
+        }
     }
 }
 

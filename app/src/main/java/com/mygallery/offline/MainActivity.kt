@@ -3266,6 +3266,7 @@ private fun VideoSurface(path: String, paused: Boolean, state: VideoState, onPau
         modifier = Modifier.fillMaxSize(),
         factory = { context ->
             val video = android.widget.VideoView(context)
+            video.setOnPreparedListener { state.attach(it) }
             video.setOnCompletionListener { onDone() }
             video.setOnErrorListener { _, _, _ ->
                 Toast.makeText(context, "This video can't be played", Toast.LENGTH_SHORT).show()
@@ -3282,6 +3283,9 @@ private fun VideoSurface(path: String, paused: Boolean, state: VideoState, onPau
             val video = frame.getChildAt(0) as android.widget.VideoView
             if (paused) video.pause() else video.start()
         },
-        onRelease = { frame -> (frame.getChildAt(0) as android.widget.VideoView).stopPlayback() },
+        onRelease = { frame ->
+            state.detach()
+            (frame.getChildAt(0) as android.widget.VideoView).stopPlayback()
+        },
     )
 }

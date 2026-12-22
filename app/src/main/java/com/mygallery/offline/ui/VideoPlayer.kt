@@ -197,7 +197,14 @@ val SvpIcon: ImageVector = ImageVector.Builder("Svp", 24.dp, 24.dp, 24f, 24f).ap
 
 /** Frames of the playing video, sliding under a line fixed in the middle of the screen. */
 @Composable
-fun VideoTimeline(path: String, state: VideoState, paused: Boolean, modifier: Modifier = Modifier) {
+fun VideoTimeline(
+    path: String, state: VideoState, paused: Boolean,
+    before: List<Any>, after: List<Any>, onStep: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // how far the finger has gone past either end of the video, into the neighbouring photos
+    var over by remember(path) { mutableFloatStateOf(0f) }
+    val currentStep by rememberUpdatedState(onStep)
     val duration = state.duration
     val count = (duration / 3000).coerceIn(6, 60)
     val frames = remember(path, count) { mutableStateListOf<ImageBitmap?>().apply { repeat(count) { add(null) } } }
@@ -227,6 +234,12 @@ fun VideoTimeline(path: String, state: VideoState, paused: Boolean, modifier: Mo
     BoxWithConstraints(
         modifier.clipToBounds().pointerInput(path, stripPx) {
             val finish = {
+                val past = kotlin.math.abs(over)
+                if (past > 26.dp.toPx()) {
+                    val steps = 1 + ((past - 26.dp.toPx()) / 27.dp.toPx()).toInt()
+                    currentStep(if (over < 0f) -steps else steps)
+                }
+                over = 0f
                 state.scrubbing = false
                 if (!currentPaused) state.view?.start()
                 Unit
@@ -238,7 +251,10 @@ fun VideoTimeline(path: String, state: VideoState, paused: Boolean, modifier: Mo
             ) { change, amount ->
                 change.consume()
                 if (state.duration > 0) {
-                    state.position = (state.position - amount / stripPx * state.duration).roundToInt().coerceIn(0, state.duration)
+                    val target = state.position.toFloat() / state.duration * stripPx + over - amount
+                    val inside = target.coerceIn(0f, stripPx)
+                    over = target - inside
+                    state.position = (inside / stripPx * state.duration).roundToInt()
                     state.view?.seekTo(state.position)
                 }
             }
@@ -246,18 +262,35 @@ fun VideoTimeline(path: String, state: VideoState, paused: Boolean, modifier: Mo
         contentAlignment = Alignment.CenterStart,
     ) {
         val middle = constraints.maxWidth / 2f
+        val leadPx = with(LocalDensity.current) { if (before.isEmpty()) 0f else (before.size * 27 + 12).dp.toPx() }
         Row(
-            Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset {
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset {
                 val fraction = if (state.duration > 0) state.position.toFloat() / state.duration else 0f
-                IntOffset((middle - fraction * stripPx).roundToInt(), 0)
+                IntOffset((middle - leadPx - fraction * stripPx - over).roundToInt(), 0)
             },
         ) {
+            before.forEachIndexed { i, model ->
+                Neighbour(model) { currentStep(i - before.size) }
+                Spacer(Modifier.width(1.dp))
+            }
+            if (before.isNotEmpty()) Spacer(Modifier.width(12.dp))
             frames.forEach { frame ->
                 Box(Modifier.size(thumb, 30.dp).background(Color(0xFF222222))) {
                     if (frame != null) Image(frame, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 }
             }
+            if (after.isNotEmpty()) Spacer(Modifier.width(12.dp))
+            after.forEachIndexed { i, model ->
+                Spacer(Modifier.width(1.dp))
+                Neighbour(model) { currentStep(i + 1) }
+            }
         }
         Box(Modifier.align(Alignment.Center).width(2.dp).height(32.dp).background(Color.White))
     }
+}
+
+@Composable
+private fun Neighbour(model: Any, onClick: () -> Unit) {
+    coil.compose.AsyncImage(model, null, contentScale = ContentScale.Crop, modifier = Modifier.size(26.dp, 42.dp).clickable(onClick = onClick))
 }

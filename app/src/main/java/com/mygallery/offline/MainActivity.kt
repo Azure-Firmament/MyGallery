@@ -80,6 +80,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.ScreenLockRotation
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import com.mygallery.offline.data.MediaImport
+import com.mygallery.offline.data.ShareProvider
+import com.mygallery.offline.data.VideoDurations
+import kotlinx.coroutines.async
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
@@ -325,7 +334,7 @@ private fun GalleryApp() {
         val request = activity.intent ?: return@LaunchedEffect
         if (request.action != Intent.ACTION_GET_CONTENT && request.action != Intent.ACTION_PICK) return@LaunchedEffect
         val item = viewerItems.getOrNull(viewerIndex) ?: return@LaunchedEffect
-        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(item.path))
+        val uri = ShareProvider.uriFor(activity, File(item.path))
         val mime = activity.contentResolver.getType(uri).orEmpty()
         val wanted = request.type.orEmpty()
         if ((wanted.contains("image") && !mime.startsWith("image")) || (wanted.contains("video") && !mime.startsWith("video"))) {
@@ -452,6 +461,7 @@ private fun GalleryApp() {
             override fun onChange(selfChange: Boolean) { refreshTick++ }
         }
         context.contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
+        context.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
         onDispose { context.contentResolver.unregisterContentObserver(observer) }
     }
 
@@ -605,38 +615,66 @@ private fun GalleryApp() {
     fun showToast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
+    val dropTarget = remember {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val drag = event.toAndroidDragEvent()
+                if (drag.localState != null) return false
+                val clip = drag.clipData ?: return false
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                if (uris.isEmpty()) return false
+                val permissions = (context as? android.app.Activity)?.requestDragAndDropPermissions(drag)
+                scope.launch {
+                    try {
+                        val saved = withContext(Dispatchers.IO) { MediaImport.save(context.applicationContext, uris) }
+                        showToast(MediaImport.message(saved))
+                        refreshTick++
+                    } finally {
+                        permissions?.release()
+                    }
+                }
+                return true
+            }
+        }
+    }
     suspend fun animatePhotoOperation(items: List<PhotoItem>, kind: GalleryAnimationKind, fromViewer: Boolean = false) {
         val targetRect = if (kind == GalleryAnimationKind.RESTORE) restoreTargetBounds else deleteTargetBounds
         if (targetRect == null) {
             android.util.Log.w("GalleryAnimation", "No target bounds for $kind; continuing without animation")
             return
         }
-        val rawJobs = buildList {
-            items.take(8).forEachIndexed { index, item ->
-                val start = if (fromViewer) viewerPhotoBounds else measuredTileBounds[item.id]
-                android.util.Log.d("GalleryAnimation", "prepare kind=$kind photo=${item.id} start=$start target=$targetRect")
-                if (start != null) {
-                    val bitmap = withContext(Dispatchers.IO) {
-                        val sourcePath = if (item.isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(context, item).path else item.path
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(sourcePath, bounds)
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
-                            var sample = 1
-                            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 384) sample *= 2
-                            BitmapFactory.decodeFile(sourcePath, BitmapFactory.Options().apply { inSampleSize = sample })
-                        }
+        // every selected tile that is on screen takes part
+        val screenHeight = context.resources.displayMetrics.heightPixels * 1.1f
+        val chosen: List<Pair<PhotoItem, Rect>> = items.mapNotNull { item ->
+            val start = if (fromViewer) viewerPhotoBounds else measuredTileBounds[item.id]?.takeIf { it.bottom > 0f && it.top < screenHeight }
+            start?.let { item to it }
+        }.take(100)
+        val limit = if (chosen.size > 16) 240 else 384
+        // large groups share the same total delay as eight photos
+        val gaps = (chosen.size - 1).coerceAtLeast(1)
+        val rawJobs: List<GalleryAnimation> = kotlinx.coroutines.coroutineScope {
+            chosen.mapIndexed { index, (item, start) ->
+                async(Dispatchers.IO) {
+                    if (item.isVideo) com.mygallery.offline.data.ThumbnailCache.generate(context, item)
+                    val thumb = com.mygallery.offline.data.ThumbnailCache.fileFor(context, item)
+                    val sourcePath = if (thumb.length() > 0L) thumb.path else item.path
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(sourcePath, bounds)
+                    val bitmap = if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
+                        var sample = 1
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > limit) sample *= 2
+                        BitmapFactory.decodeFile(sourcePath, BitmapFactory.Options().apply { inSampleSize = sample })
                     }
-                    android.util.Log.d("GalleryAnimation", "bitmap photo=${item.id} result=${bitmap?.width}x${bitmap?.height}")
-                    if (bitmap != null) add(
+                    bitmap?.let {
                         GalleryAnimation(
-                            id = "${item.id}:${System.nanoTime()}", photoId = item.id, bitmap = bitmap, start = start,
-                            target = targetRect.center, kind = kind, staggerMs = index * 90,
+                            id = "${item.id}:${System.nanoTime()}", photoId = item.id, bitmap = it, start = start,
+                            target = targetRect.center, kind = kind, staggerMs = index * minOf(90, 630 / gaps),
                             durationMs = if (kind == GalleryAnimationKind.RESTORE) 950 else if (fromViewer) 1000 else 900,
                             completion = CompletableDeferred(),
-                        ),
-                    )
+                        )
+                    }
                 }
-            }
+            }.awaitAll().filterNotNull()
         }
         val density = context.resources.displayMetrics.density
         val jobs = if (kind != GalleryAnimationKind.RESTORE && rawJobs.size >= 2) {
@@ -644,7 +682,7 @@ private fun GalleryApp() {
             val centers = rawJobs.map { it.start.center }
             val pile = Offset(centers.map { it.x }.average().toFloat(), centers.map { it.y }.average().toFloat())
             val pileSize = (rawJobs.map { it.start.width }.average().toFloat() * .95f).coerceIn(64f * density, 150f * density)
-            rawJobs.mapIndexed { i, a -> a.copy(staggerMs = 0, gather = pile, pileSize = pileSize, gatherMs = 340, throwDelayMs = i * 45, groupIndex = i) }
+            rawJobs.mapIndexed { i, a -> a.copy(staggerMs = 0, gather = pile, pileSize = pileSize, gatherMs = 340, throwDelayMs = i * minOf(45, 315 / (rawJobs.size - 1)), groupIndex = i) }
         } else rawJobs
         if (jobs.isEmpty()) {
             android.util.Log.w("GalleryAnimation", "No drawable jobs for $kind; continuing without animation")
@@ -696,7 +734,15 @@ private fun GalleryApp() {
     }
 
     MaterialTheme(colorScheme = scheme) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().dragAndDropTarget(
+            shouldStartDragAndDrop = { event ->
+                val drag = event.toAndroidDragEvent()
+                val types = drag.clipDescription
+                // our own drag-out has a local state and is never saved again
+                drag.localState == null && types != null && listOf("image/*", "video/*", "text/uri-list", "application/octet-stream").any { types.hasMimeType(it) }
+            },
+            target = dropTarget,
+        )) {
         Surface(Modifier.fillMaxSize(), color = bg) {
             when {
                 splash -> BrandSplash()
@@ -1952,6 +1998,9 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
             com.mygallery.offline.data.ThumbnailCache.fileFor(thumbContext, item).takeIf { it.length() > 0L }
         }
     }
+    val duration by produceState(if (isVideo) VideoDurations.peek(thumbContext, item) else null, item.id, item.modifiedAtMillis) {
+        if (isVideo && value == null) value = withContext(Dispatchers.IO) { VideoDurations.load(thumbContext, item) }
+    }
     DisposableEffect(item.id) { onDispose { onBounds(item.id, null) } }
     Box(Modifier.aspectRatio(1f).background(if (selected && !hidden) Color(0x4D808080) else Color.Transparent).combinedClickable(onClick = onClick).onGloballyPositioned { onBounds(item.id, it.boundsInRoot()) }, contentAlignment = Alignment.Center) {
         if (!hidden) {
@@ -1960,6 +2009,11 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
             if (isVideo) Box(Modifier.align(Alignment.Center).size(30.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
             }
+            val length = duration
+            if (isVideo && length != null) Text(
+                VideoDurations.label(length), color = Color.White, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(if (selected) 10.dp else 4.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x99000000)).padding(horizontal = 4.dp, vertical = 1.dp),
+            )
             if (showCheckbox) {
                 Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(RoundedCornerShape(5.dp)).border(2.dp, Color.White, RoundedCornerShape(5.dp)).background(if (selected) accent else Color.Transparent), contentAlignment = Alignment.Center) {
                     if (selected) Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(16.dp))
@@ -2684,6 +2738,17 @@ private fun ViewerScreen(
     var videoPaused by remember(item.id) { mutableStateOf(false) }
     val videoState = remember(item.id) { VideoState() }
     var specialPlayer by remember(item.id) { mutableStateOf(false) }
+    val spinContext = LocalContext.current
+    var rotationLocked by remember { mutableStateOf(false) }
+    fun autoRotateOn() = Settings.System.getInt(spinContext.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+    var autoRotate by remember { mutableStateOf(autoRotateOn()) }
+    DisposableEffect(Unit) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { autoRotate = autoRotateOn() }
+        }
+        spinContext.contentResolver.registerContentObserver(Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false, observer)
+        onDispose { spinContext.contentResolver.unregisterContentObserver(observer) }
+    }
     if (specialPlayer) {
         VideoPlayerScreen(item.path, item.dateTakenMillis, videoState.position, onClose = { specialPlayer = false }, onOpenShot = onOpenShot)
         return
@@ -2924,6 +2989,20 @@ private fun ViewerScreen(
                 }
                 if (item.isVideo && videoStarted) IconButton(onClick = { videoStarted = false; specialPlayer = true }) {
                     Icon(SvpIcon, "Video player", tint = Color.White)
+                }
+                if (!(item.isVideo && videoStarted)) IconButton(onClick = {
+                    val host = spinContext as? android.app.Activity
+                    if (autoRotate) {
+                        rotationLocked = !rotationLocked
+                        host?.requestedOrientation = if (rotationLocked) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    } else {
+                        rotationLocked = false
+                        val wide = host?.resources?.configuration?.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                        host?.requestedOrientation = if (wide) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
+                }) {
+                    if (autoRotate) Icon(Icons.Outlined.ScreenLockRotation, if (rotationLocked) "Unlock orientation" else "Lock orientation", tint = if (rotationLocked) MaterialTheme.colorScheme.primary else Color.White)
+                    else Icon(Icons.Outlined.ScreenRotation, "Rotate", tint = Color.White)
                 }
                 IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, "Info", tint = Color.White) }
             }
@@ -3192,7 +3271,7 @@ private fun FastScrollBar(
 private fun startPhotoDrag(view: android.view.View, context: android.content.Context, photos: List<PhotoItem>): Boolean {
     if (photos.isEmpty()) return false
     return runCatching {
-        val uris = photos.take(50).map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(it.path)) }
+        val uris = photos.take(50).map { ShareProvider.uriFor(context, File(it.path)) }
         val mimes = photos.take(50).map { android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension.lowercase()) ?: "image/*" }.distinct().toTypedArray()
         val clip = android.content.ClipData("Photos", mimes, android.content.ClipData.Item(uris.first()))
         uris.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
@@ -3214,14 +3293,14 @@ private fun startPhotoDrag(view: android.view.View, context: android.content.Con
                 if (thumb != null) canvas.drawBitmap(thumb, 0f, 0f, null)
             }
         }
-        view.startDragAndDrop(clip, shadow, null, android.view.View.DRAG_FLAG_GLOBAL or android.view.View.DRAG_FLAG_GLOBAL_URI_READ)
+        view.startDragAndDrop(clip, shadow, "own", android.view.View.DRAG_FLAG_GLOBAL or android.view.View.DRAG_FLAG_GLOBAL_URI_READ)
     }.getOrDefault(false)
 }
 
 private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem>) {
     if (photos.isEmpty()) return
     runCatching {
-        val uris = photos.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(it.path)) }
+        val uris = photos.map { ShareProvider.uriFor(context, File(it.path)) }
         val mime = if (photos.all { it.isVideo }) "video/*" else if (photos.any { it.isVideo }) "*/*" else "image/*"
         val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_STREAM, uris.first()) }
         else Intent(Intent.ACTION_SEND_MULTIPLE).apply { type = mime; putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)) }
@@ -3233,7 +3312,7 @@ private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem
 private fun setWallpaper(context: android.content.Context, item: PhotoItem?) {
     if (item == null) return
     runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(item.path))
+        val uri = ShareProvider.uriFor(context, File(item.path))
         val intent = Intent(Intent.ACTION_ATTACH_DATA).apply { setDataAndType(uri, "image/jpeg"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         context.startActivity(Intent.createChooser(intent, "Set as wallpaper"))
     }.onFailure { Toast.makeText(context, it.message ?: "Wallpaper options unavailable", Toast.LENGTH_SHORT).show() }
@@ -3251,7 +3330,7 @@ private fun editPhoto(context: android.content.Context, item: PhotoItem?) {
 private fun openLens(context: android.content.Context, item: PhotoItem?, toast: (String) -> Unit) {
     if (item == null) return
     runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(item.path))
+        val uri = ShareProvider.uriFor(context, File(item.path))
         val intent = Intent(Intent.ACTION_SEND).apply { type = "image/*"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); setPackage("com.google.android.googlequicksearchbox") }
         context.startActivity(intent)
     }.onFailure { toast("Google Lens isn’t installed") }

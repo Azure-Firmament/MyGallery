@@ -176,10 +176,6 @@ class GalleryRepository(private val context: Context) {
                 skipped[canonical] = ".nomedia"
                 return
             }
-            if (directory.name.equals("Movies", ignoreCase = true)) {
-                skipped[canonical] = "Videos ignored"
-                return
-            }
             directory.listFiles()?.filter { it.isDirectory }?.forEach(::walk)
         }
         storageRoots().forEach(::walk)
@@ -409,7 +405,6 @@ class GalleryRepository(private val context: Context) {
             val path = canonical.path
             if (!visited.add(path) || !canonical.isDirectory) return
             if (canonical.name.startsWith('.') || File(canonical, ".nomedia").isFile) return
-            if (canonical.name.equals("Movies", ignoreCase = true)) return
             canonical.listFiles()?.forEach { child ->
                 if (child.isDirectory) {
                     walk(child)
@@ -522,8 +517,7 @@ class GalleryRepository(private val context: Context) {
     private fun isInSkippedDirectory(file: File): Boolean {
         var directory: File? = file.parentFile ?: return false
         while (directory != null) {
-            if (directory.name.startsWith('.') || File(directory, ".nomedia").isFile ||
-                directory.name.equals("Movies", ignoreCase = true)) return true
+            if (directory.name.startsWith('.') || File(directory, ".nomedia").isFile) return true
             directory = directory.parentFile
         }
         return false

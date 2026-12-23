@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.min
 
@@ -48,13 +49,15 @@ class Elastic(private val scope: CoroutineScope) : NestedScrollConnection {
     }
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
+        // rounding leftovers from a normal scroll are not an overscroll
+        if (source != NestedScrollSource.UserInput || abs(available.y) < .5f) return Offset.Zero
         pull += available.y
         return Offset(0f, available.y)
     }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
-        if (pull == 0f) return Velocity.Zero
+        // a sub-pixel pull must never swallow a fling
+        if (abs(pull) < 1f) { job?.cancel(); pull = 0f; return Velocity.Zero }
         release(0f)
         return available
     }

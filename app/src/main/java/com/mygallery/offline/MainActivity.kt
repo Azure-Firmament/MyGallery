@@ -219,7 +219,7 @@ private data class ShortcutDraft(val entry: AlbumEntry, val label: String, val i
 
 /** Album a home screen shortcut asked to open; consumed by GalleryApp once the album list is known. */
 private object ShortcutRoute { var albumPath by mutableStateOf<String?>(null) }
-private data class PhotoGroup(val title: String, val photos: List<PhotoItem>)
+private data class PhotoGroup(val title: String, val photos: List<PhotoItem>, val source: String? = null, val key: String = title)
 
 private class GlideSelection {
     var anchor = -1
@@ -308,6 +308,9 @@ private fun GalleryApp() {
     var storageError by remember { mutableStateOf<String?>(null) }
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(Page.PHOTOS) }
     LaunchedEffect(Unit) { if (page == Page.MOVE_COPY || page == Page.ICON_PICK) page = Page.ALBUMS }
+    var settingsOrigin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(Page.PHOTOS) }
+    fun openSettings() { settingsOrigin = page; page = Page.SETTINGS }
+    var allRecent by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val photoElastic = rememberElastic()
     val albumElastic = rememberElastic()
     val rootPagerState = rememberPagerState(initialPage = if (page == Page.ALBUMS) 1 else 0, pageCount = { 2 })
@@ -319,7 +322,10 @@ private fun GalleryApp() {
     var albumPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var albumTitle by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var albumParentOther by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    val albumGridState = remember(albumPath, page != Page.ALBUM) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val albumOpen = page == Page.ALBUM || (page == Page.SETTINGS && settingsOrigin == Page.ALBUM)
+    val albumGridState = remember(albumPath, !albumOpen, allRecent) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val otherOpen = page == Page.OTHER_ALBUMS || (page == Page.SETTINGS && settingsOrigin == Page.OTHER_ALBUMS)
+    val otherListState = remember(!otherOpen) { androidx.compose.foundation.lazy.LazyListState() }
     val binGridState = remember { androidx.compose.foundation.lazy.grid.LazyGridState() }
     var binOrigin by remember { mutableStateOf(Page.ALBUMS) }
     val selectedPhotos = remember { SnapshotSelectionSet<String>() }
@@ -554,7 +560,10 @@ private fun GalleryApp() {
     val scheme = dynamicScheme?.copy(
         background = bg, onBackground = textColor, surface = surfaceColor, onSurface = textColor,
         surfaceVariant = surfaceColor, onSurfaceVariant = muted,
-    ) ?: baseScheme
+    ) ?: baseScheme.copy(
+        secondary = if (dark) Color(0xFFBEC6DC) else Color(0xFF565E71),
+        onSecondary = if (dark) Color(0xFF283041) else Color.White,
+    )
 
     var albumEntries by remember { mutableStateOf(emptyList<AlbumEntry>()) }
     LaunchedEffect(photos, prefs.manuallyAddedOtherAlbumNames) {
@@ -598,10 +607,10 @@ private fun GalleryApp() {
                 .sortedByDescending { it.dateTakenMillis }
         }
     }
-    val activePhotos = remember(page, albumPath, photosByAlbum, allPhotosSorted, binPhotos) {
+    val activePhotos = remember(page, albumPath, photosByAlbum, allPhotosSorted, binPhotos, allRecent) {
         when (page) {
             Page.BIN -> binPhotos
-            Page.ALBUM -> if (albumPath == "__ALL__") allPhotosSorted else photosByAlbum[albumPath].orEmpty()
+            Page.ALBUM -> if (albumPath == "__ALL__") { if (allRecent) groupRecent(allPhotosSorted).flatMap { it.photos } else allPhotosSorted } else photosByAlbum[albumPath].orEmpty()
             else -> photosByAlbum[albumPath].orEmpty()
         }
     }
@@ -615,9 +624,15 @@ private fun GalleryApp() {
     fun showToast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
+    var dropGlow by remember { mutableIntStateOf(0) }   // 0 none, 1 dragging elsewhere, 2 over this app
     val dropTarget = remember {
         object : DragAndDropTarget {
+            override fun onStarted(event: DragAndDropEvent) { dropGlow = 1 }
+            override fun onEntered(event: DragAndDropEvent) { dropGlow = 2 }
+            override fun onExited(event: DragAndDropEvent) { dropGlow = 1 }
+            override fun onEnded(event: DragAndDropEvent) { dropGlow = 0 }
             override fun onDrop(event: DragAndDropEvent): Boolean {
+                dropGlow = 0
                 val drag = event.toAndroidDragEvent()
                 if (drag.localState != null) return false
                 val clip = drag.clipData ?: return false
@@ -694,11 +709,12 @@ private fun GalleryApp() {
         var completed = false
         try {
             firstFrame.await()
-            hiddenPhotoIds = jobs.map { it.photoId }.toSet()
+            // the whole batch leaves the grid, so scrolling never reveals photos still waiting
+            hiddenPhotoIds = items.map { it.id }.toSet()
             jobs.map { it.completion }.awaitAll()
             completed = true
         } finally {
-            if (!completed) hiddenPhotoIds = hiddenPhotoIds - jobs.map { it.photoId }.toSet()
+            if (!completed) hiddenPhotoIds = hiddenPhotoIds - items.map { it.id }.toSet()
             animationJobs = emptyList()
             animationFirstFrame = null
             // Bitmaps are left to the GC: recycling while a draw pass is queued would crash.
@@ -729,6 +745,7 @@ private fun GalleryApp() {
             page == Page.ALBUM && albumParentOther -> { page = Page.OTHER_ALBUMS; albumParentOther = false }
             page == Page.ALBUM -> { page = Page.ALBUMS; albumPath = ""; albumTitle = "" }
             page == Page.OTHER_ALBUMS -> page = Page.ALBUMS
+            page == Page.SETTINGS -> page = settingsOrigin
             else -> page = Page.PHOTOS
         }
     }
@@ -812,7 +829,7 @@ private fun GalleryApp() {
                                     if (selectedAlbums.isNotEmpty()) {
                                         if (entry.path.isNotEmpty()) { if (entry.path in selectedAlbums) selectedAlbums.remove(entry.path) else selectedAlbums.add(entry.path) }
                                     } else if (entry.id == GalleryAlbumIds.ALL_PHOTOS) {
-                                        albumPath = "__ALL__"; albumTitle = "All Photos"; albumParentOther = false; page = Page.ALBUM
+                                        allRecent = false; albumPath = "__ALL__"; albumTitle = "All Photos"; albumParentOther = false; page = Page.ALBUM
                                     } else {
                                         albumPath = entry.path; albumTitle = entry.name; albumParentOther = fromOther; page = Page.ALBUM
                                     }
@@ -827,9 +844,10 @@ private fun GalleryApp() {
                         Page.ALBUM -> PhotoGrid(
                             showEmpty = scannedOnce, externalState = albumGridState, reveal = reveal,
                             photos = activePhotos, columns = prefs.columns, selected = selectedPhotos,
+                            recent = albumPath == "__ALL__" && allRecent,
                             hiddenIds = hiddenPhotoIds,
                             onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
-                            selectionMode = selectedPhotos.isNotEmpty(), topSpacer = statusInset + 64.dp,
+                            selectionMode = selectedPhotos.isNotEmpty(), topSpacer = statusInset + if (albumPath == "__ALL__") 116.dp else 64.dp,
                             bottomSpace = if (selectedPhotos.isNotEmpty()) 78.dp else 16.dp,
                             muted = muted, textColor = textColor, accent = accent, line = line,
                             onTap = { item ->
@@ -851,6 +869,7 @@ private fun GalleryApp() {
                             onLong = {}, onDate = {}, onZoomColumns = {}, onScroll = {},
                         )
                         Page.OTHER_ALBUMS -> AlbumListScreen(
+                            externalState = otherListState,
                             entries = albumEntries, dockOrder = prefs.dockOrder, manualOrder = prefs.manualMoreOrder,
                             sortId = prefs.albumSortId, inOtherScreen = true, selected = selectedAlbums,
                             selectedMode = selectedAlbums.isNotEmpty(), topSpacer = statusInset + 64.dp,
@@ -870,7 +889,7 @@ private fun GalleryApp() {
                             onDynamicColors = { value -> scope.launch { prefRepository.setDynamicColors(value) } },
                             onMetaDate = { value -> scope.launch { prefRepository.setUseMetaDate(value) } },
                             onColumns = { value -> scope.launch { prefRepository.setColumns(value) } },
-                            onBack = { page = Page.PHOTOS },
+                            onBack = { page = settingsOrigin },
                             onSkipped = { sheet = "skipped" },
                         )
                         Page.BIN -> PhotoGrid(
@@ -898,7 +917,7 @@ private fun GalleryApp() {
                         pagerState = rootPagerState, photoScroll = photoScroll, albumScroll = albumScroll, statusInset = statusInset,
                         onPhotos = { if (page == Page.PHOTOS) scope.launch { photoGridState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(450)) } },
                         onAlbums = { if (page == Page.ALBUMS) scope.launch { albumListState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(1, animationSpec = tween(450)) } },
-                        onGrid = { if (page == Page.PHOTOS) scope.launch { prefRepository.cycleColumns() } else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { page = Page.SETTINGS },
+                        onGrid = { if (page == Page.PHOTOS) scope.launch { prefRepository.cycleColumns() } else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { openSettings() },
                         onAdd = { textInput = ""; dialog = "new_album" },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
                     ) }
@@ -926,9 +945,10 @@ private fun GalleryApp() {
                                 Page.BIN -> page = binOrigin
                                 Page.ALBUM -> if (albumParentOther) page = Page.OTHER_ALBUMS else page = Page.ALBUMS
                                 Page.OTHER_ALBUMS -> page = Page.ALBUMS
+                                Page.SETTINGS -> page = settingsOrigin
                                 else -> page = Page.PHOTOS
                             }
-                        }, onGrid = { scope.launch { prefRepository.cycleColumns() } }, onSettings = { page = Page.SETTINGS },
+                        }, onGrid = { scope.launch { prefRepository.cycleColumns() } }, onSettings = { openSettings() },
                     )
                     if (selectionMode) SelectionActionBar(
                         isBin = page == Page.BIN,
@@ -984,9 +1004,11 @@ private fun GalleryApp() {
                             }
                         },
                     )
-                    if (page == Page.ALBUM && albumPath == "__ALL__") {
-                        // The virtual All Photos album uses the complete library.
-                    }
+                    if (page == Page.ALBUM && albumPath == "__ALL__") AllPhotosTabs(
+                        recent = allRecent, dark = dark, track = surfaceColor, textColor = textColor,
+                        onPick = { value -> if (value != allRecent) { clearSelection(); allRecent = value } },
+                        modifier = Modifier.padding(top = statusInset + 64.dp),
+                    )
                     storageError?.let { Text(it, color = Danger, modifier = Modifier.align(Alignment.Center).padding(24.dp)) }
                     if (toastMessage != null) Text(toastMessage!!, color = textColor, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 84.dp).clip(RoundedCornerShape(30.dp)).background(Color(0xFF333333)).padding(horizontal = 16.dp, vertical = 9.dp))
                 }
@@ -1256,6 +1278,7 @@ private fun GalleryApp() {
             }
         }
         if (animationJobs.isNotEmpty()) animationFirstFrame?.let { DeleteAnimationHost(animationJobs, it, targetPulse) }
+        if (dropGlow > 0) Box(Modifier.fillMaxSize().background(Color(0xFF2962FF).copy(alpha = if (dropGlow == 2) .56f else .32f)))
         }
     }
 }
@@ -1544,22 +1567,23 @@ private fun RootSwitcher(
     onPhotos: () -> Unit, onAlbums: () -> Unit, modifier: Modifier = Modifier,
 ) {
     fun progress() = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+    val onPill = MaterialTheme.colorScheme.onSecondary
     val style = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium)
     androidx.compose.ui.layout.Layout(
         content = {
-            Box(Modifier.clip(RoundedCornerShape(50)).background(accent))
+            Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.secondary))
             Box(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onPhotos))
             Box(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onAlbums))
             androidx.compose.foundation.text.BasicText(
                 "Photos", style = style, maxLines = 1,
-                color = { androidx.compose.ui.graphics.lerp(textColor, Color.White, 1f - progress()) },
+                color = { androidx.compose.ui.graphics.lerp(textColor, onPill, 1f - progress()) },
             )
             androidx.compose.foundation.text.BasicText(
                 "Albums", style = style, maxLines = 1,
-                color = { androidx.compose.ui.graphics.lerp(textColor, Color.White, progress()) },
+                color = { androidx.compose.ui.graphics.lerp(textColor, onPill, progress()) },
             )
-            Icon(Icons.Outlined.PhotosTabIcon, null, tint = Color.White)
-            Icon(Icons.Outlined.AlbumsTabIcon, null, tint = Color.White)
+            Icon(Icons.Outlined.PhotosTabIcon, null, tint = onPill)
+            Icon(Icons.Outlined.AlbumsTabIcon, null, tint = onPill)
         },
         modifier = modifier.clip(RoundedCornerShape(50))
             .background(androidx.compose.ui.graphics.lerp(bg, textColor, .12f)).padding(8.dp),
@@ -1647,10 +1671,10 @@ private fun SelectionActionBar(isBin: Boolean, isAlbumSelection: Boolean, rename
 }
 
 @Composable
-private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, showEmpty: Boolean = true, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit, collapsedHeader: Dp? = null, reveal: RevealRequest? = null, elastic: Elastic = rememberElastic()) {
+private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, showEmpty: Boolean = true, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit, collapsedHeader: Dp? = null, reveal: RevealRequest? = null, elastic: Elastic = rememberElastic(), recent: Boolean = false) {
     var groups by remember { mutableStateOf(emptyList<PhotoGroup>()) }
-    LaunchedEffect(photos, columns) {
-        groups = withContext(Dispatchers.Default) { groupPhotos(photos, columns) }
+    LaunchedEffect(photos, columns, recent) {
+        groups = withContext(Dispatchers.Default) { if (recent) groupRecent(photos) else groupPhotos(photos, columns) }
     }
     val state = externalState ?: rememberLazyGridState()
     val density = LocalDensity.current
@@ -1955,9 +1979,10 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
                     Text("Nothing here yet.", modifier = Modifier.fillMaxWidth().padding(top = 60.dp, bottom = 60.dp), color = muted, textAlign = TextAlign.Center)
                 }
             } else groups.forEachIndexed { groupIndex, group ->
-                item(span = { GridItemSpan(maxLineSpan) }, key = "heading-${group.title}", contentType = "heading") {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "heading-${group.key}", contentType = "heading") {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp).heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(group.title, modifier = Modifier.weight(1f), color = muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        group.source?.let { Text("From $it", color = muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp).widthIn(max = 180.dp)) }
                         if (selectionMode) {
                             val allSelected = selected.size >= group.photos.size && group.photos.all { it.id in selected }
                             Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).border(1.5.dp, if (allSelected) accent else muted, RoundedCornerShape(5.dp)).background(if (allSelected) accent else Color.Transparent).clickable { onDate(group.photos) }, contentAlignment = Alignment.Center) {
@@ -3142,6 +3167,35 @@ private fun InfoRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Text(label, modifier = Modifier.width(70.dp), color = Color.LightGray, fontSize = 14.sp)
         Text(value, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** This month by file date (never the taken date): one group per day and album, newest first. */
+private fun groupRecent(items: List<PhotoItem>): List<PhotoGroup> {
+    val zone = ZoneId.systemDefault()
+    fun day(item: PhotoItem): LocalDate = Instant.ofEpochMilli(item.modifiedAtMillis).atZone(zone).toLocalDate()
+    val month = java.time.YearMonth.now()
+    val format = DateTimeFormatter.ofPattern("EEE, d MMMM", Locale.getDefault())
+    return items.filter { java.time.YearMonth.from(day(it)) == month }
+        .sortedByDescending { it.modifiedAtMillis }
+        .groupBy { day(it) to it.albumPath }
+        .map { (key, photos) -> PhotoGroup(key.first.format(format), photos, File(key.second).name, "${key.first}|${key.second}") }
+}
+
+@Composable
+private fun AllPhotosTabs(recent: Boolean, dark: Boolean, track: Color, textColor: Color, onPick: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(52.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(track).padding(3.dp)) {
+            listOf(false to "All", true to "Recent").forEach { (value, label) ->
+                val chosen = recent == value
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
+                        .background(if (!chosen) Color.Transparent else if (dark) Color(0xFF3A3A3A) else Color.White)
+                        .clickable { onPick(value) },
+                    contentAlignment = Alignment.Center,
+                ) { Text(label, color = textColor, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal) }
+            }
+        }
     }
 }
 

@@ -49,8 +49,13 @@ class Elastic(private val scope: CoroutineScope) : NestedScrollConnection {
     }
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
         // rounding leftovers from a normal scroll are not an overscroll
-        if (source != NestedScrollSource.UserInput || abs(available.y) < .5f) return Offset.Zero
+        if (abs(available.y) < .5f) {
+            // the list itself is moving: drop any pull frozen by interrupting a bounce, or it would swallow the fling
+            if (consumed.y != 0f && pull != 0f) { job?.cancel(); pull = 0f }
+            return Offset.Zero
+        }
         pull += available.y
         return Offset(0f, available.y)
     }

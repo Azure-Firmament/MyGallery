@@ -100,7 +100,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.outlined.Wallpaper
@@ -990,12 +989,12 @@ private fun GalleryApp() {
                         }, bg = surfaceColor, textColor = textColor, accent = accent,
                     )
                     if (page == Page.ICON_PICK) SubPageHeader(
-                        title = "Pick", showGrid = false, showSettings = false, closeIcon = true, textColor = textColor,
-                        onBack = { page = Page.ALBUMS }, onGrid = {}, onSettings = {},
+                        title = "Pick", showGrid = false, closeIcon = true, textColor = textColor,
+                        onBack = { page = Page.ALBUMS }, onGrid = {},
                     )
                     if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN) && !selectionMode) SubPageHeader(
                         title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; else -> "" },
-                        showGrid = page == Page.ALBUM, showSettings = page != Page.BIN && page != Page.SETTINGS, textColor = textColor, onBack = {
+                        showGrid = page == Page.ALBUM, textColor = textColor, onBack = {
                             when (page) {
                                 Page.BIN -> page = binOrigin
                                 Page.ALBUM -> if (albumFromRecent) backToRecent() else if (albumParentOther) page = Page.OTHER_ALBUMS else page = Page.ALBUMS
@@ -1003,7 +1002,7 @@ private fun GalleryApp() {
                                 Page.SETTINGS -> page = settingsOrigin
                                 else -> page = Page.PHOTOS
                             }
-                        }, onGrid = { scope.launch { prefRepository.cycleColumns() } }, onSettings = { openSettings() },
+                        }, onGrid = { scope.launch { prefRepository.cycleColumns() } },
                     )
                     if (selectionMode) SelectionActionBar(
                         isBin = page == Page.BIN,
@@ -1593,16 +1592,18 @@ private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
 private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color, onAdd: () -> Unit = {}) {
     Box(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().background(bg).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(start = 16.dp, end = 4.dp),
+            Modifier.fillMaxWidth().background(bg).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(start = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.top_logo), "MyGallery", Modifier.size(36.dp))
+            // The logo opens Settings: 48dp touch area around the 36dp picture, which stays where it was.
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Settings", onClick = onSettings), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.top_logo), "Settings", Modifier.size(36.dp))
+            }
             Spacer(Modifier.weight(1f))
             if (selectedTab != Page.PHOTOS) IconButton(onClick = onAdd) { Icon(Icons.Outlined.Add, "New album", tint = textColor) }
             IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort) {
                 Icon(if (selectedTab == Page.PHOTOS) Icons.Outlined.GridView else Icons.Outlined.Sort, if (selectedTab == Page.PHOTOS) "Grid size" else "Sort", tint = textColor)
             }
-            IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings", tint = textColor) }
         }
         RootSwitcher(
             pagerState, bg, textColor, accent, onPhotos, onAlbums,
@@ -1675,12 +1676,11 @@ private fun RootSwitcher(
 }
 
 @Composable
-private fun SubPageHeader(title: String, showGrid: Boolean, showSettings: Boolean = true, closeIcon: Boolean = false, textColor: Color, onBack: () -> Unit, onGrid: () -> Unit, onSettings: () -> Unit) {
+private fun SubPageHeader(title: String, showGrid: Boolean, closeIcon: Boolean = false, textColor: Color, onBack: () -> Unit, onGrid: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(if (closeIcon) Icons.Outlined.Close else BackChevron, contentDescription = if (closeIcon) "Close" else "Back", tint = textColor) }
         Text(title, modifier = Modifier.weight(1f), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (showGrid) IconButton(onClick = onGrid) { Icon(Icons.Outlined.GridView, contentDescription = "Grid size", tint = textColor) }
-        if (showSettings) IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = textColor) }
     }
 }
 

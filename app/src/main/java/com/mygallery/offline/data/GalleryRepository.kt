@@ -87,7 +87,7 @@ class GalleryRepository(private val context: Context) {
 
     /** The previous scan from disk, minus anything that no longer exists. Used to fill the grid instantly. */
     suspend fun cachedPhotos(): List<PhotoItem> = withContext(Dispatchers.IO) {
-        PhotoListCache.load(appContext).filter { File(it.path).exists() }.sortedByDescending { it.dateTakenMillis }
+        PhotoListCache.load(appContext).filter { File(it.path).exists() && !isInSkippedDirectory(File(it.path)) }.sortedByDescending { it.dateTakenMillis }
     }
 
     /** Returns the strongest currently granted image/storage access mode. */
@@ -404,11 +404,11 @@ class GalleryRepository(private val context: Context) {
             val canonical = runCatchingPreservingCancellation { directory.canonicalFile }.getOrNull() ?: return
             val path = canonical.path
             if (!visited.add(path) || !canonical.isDirectory) return
-            if (canonical.name.startsWith('.') || File(canonical, ".nomedia").isFile) return
+            if (canonical.name.startsWith('.') || File(canonical, ".nomedia").exists()) return
             canonical.listFiles()?.forEach { child ->
                 if (child.isDirectory) {
                     walk(child)
-                } else if (child.isFile && child.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS) {
+                } else if (child.isFile && !child.name.startsWith('.') && child.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS) {
                     val absolute = runCatchingPreservingCancellation { child.canonicalPath }.getOrNull() ?: child.absolutePath
                     val modified = child.lastModified()
                     val length = child.length()
@@ -514,10 +514,12 @@ class GalleryRepository(private val context: Context) {
         return roots.values.toList()
     }
 
+    /** Hidden by name, or inside a folder that is hidden or holds a .nomedia marker. */
     private fun isInSkippedDirectory(file: File): Boolean {
+        if (file.name.startsWith('.')) return true
         var directory: File? = file.parentFile ?: return false
         while (directory != null) {
-            if (directory.name.startsWith('.') || File(directory, ".nomedia").isFile) return true
+            if (directory.name.startsWith('.') || File(directory, ".nomedia").exists()) return true
             directory = directory.parentFile
         }
         return false

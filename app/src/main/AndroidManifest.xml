@@ -27,6 +27,11 @@
             android:authorities="${applicationId}.share"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <provider
+            android:name=".data.ShareMoreProvider"
+            android:authorities="${applicationId}.sharemore"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <activity
             android:name=".data.SaveSharedActivity"
             android:exported="true"

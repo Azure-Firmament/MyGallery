@@ -6,6 +6,8 @@ import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -86,6 +88,35 @@ class ShareProvider : ContentProvider() {
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}
+
+/** Lists the items around the shared ones, for share sheets that let you tick more (Android 15+). */
+class ShareMoreProvider : ContentProvider() {
+    companion object {
+        @Volatile private var offered: Pair<List<Uri>, Int> = emptyList<Uri>() to 0
+
+        fun offer(context: Context, uris: List<Uri>, position: Int): Uri {
+            offered = uris to position
+            return Uri.parse("content://${context.packageName}.sharemore/items")
+        }
+    }
+
+    override fun onCreate(): Boolean = true
+
+    private fun list(): Cursor {
+        val (uris, position) = offered
+        val cursor = MatrixCursor(arrayOf("uri"), uris.size)
+        uris.forEach { cursor.addRow(arrayOf<Any>(it.toString())) }
+        cursor.extras = Bundle().apply { putInt("position", position) }
+        return cursor
+    }
+
+    override fun query(uri: Uri, projection: Array<out String>?, queryArgs: Bundle?, cancellationSignal: CancellationSignal?): Cursor = list()
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor = list()
+    override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0

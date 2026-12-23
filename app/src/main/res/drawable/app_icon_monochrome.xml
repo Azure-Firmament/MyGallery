@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="960" android:viewportHeight="960">
+    <!-- One-colour layer for themed icons: only the shape and alpha are used. Scaled into the safe zone. -->
+    <group android:scaleX="0.7" android:scaleY="0.7" android:translateX="161.5" android:translateY="133.5">
+        <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.45" android:pathData="M186,262 L150,272 Q122,282 128,312 L262,798 Q274,836 312,830 L500,776 L330,806 Q245,812 238,750 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.7" android:pathData="M292,198 L245,203 Q205,207 208,248 L241,610 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillAlpha="1" android:fillType="evenOdd" android:pathData="M358,160 L745,207 Q790,213 785,257 L726,750 Q720,792 678,788 L292,740 Q250,734 255,692 L316,198 Q320,158 358,160 Z M374,193 Q352,191 349,212 L292,683 Q289,701 308,704 L672,748 Q690,750 692,732 L749,258 Q751,239 732,236 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillAlpha="1" android:pathData="M300,575 L436,440 L527,566 L612,501 L706,625 L692,754 L287,705 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillAlpha="1" android:pathData="M543,373 a62,62 0 1,0 124,0 a62,62 0 1,0 -124,0 Z" />
+    </group>
+</vector>

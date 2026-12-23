@@ -323,7 +323,7 @@ private fun GalleryApp() {
     var albumTitle by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var albumParentOther by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val albumOpen = page == Page.ALBUM || (page == Page.SETTINGS && settingsOrigin == Page.ALBUM)
-    val albumGridState = remember(albumPath, !albumOpen, allRecent) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val albumGridState = remember(albumPath, !albumOpen) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     val otherOpen = page == Page.OTHER_ALBUMS || (page == Page.SETTINGS && settingsOrigin == Page.OTHER_ALBUMS)
     val otherListState = remember(!otherOpen) { androidx.compose.foundation.lazy.LazyListState() }
     val binGridState = remember { androidx.compose.foundation.lazy.grid.LazyGridState() }
@@ -355,6 +355,22 @@ private fun GalleryApp() {
     var viewerOriginId by remember { mutableStateOf<String?>(null) }
     var viewerOriginTop by remember { mutableFloatStateOf(Float.NaN) }
     var viewerCurrentId by remember { mutableStateOf<String?>(null) }
+    // All Photos: two swipeable pages, each with its own scroll position and tile positions
+    var allVisit by remember { mutableIntStateOf(0) }
+    val allPagerState = remember(allVisit) { androidx.compose.foundation.pager.PagerState(currentPage = if (allRecent) 1 else 0) { 2 } }
+    val allGridState = remember(allVisit) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val recentGridState = remember(allVisit) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val allBounds = remember { List(2) { mutableMapOf<String, Rect>() } }
+    fun shownBounds(): MutableMap<String, Rect> = if (page == Page.ALBUM && albumPath == "__ALL__") allBounds[allPagerState.currentPage] else measuredTileBounds
+    LaunchedEffect(allPagerState) {
+        androidx.compose.runtime.snapshotFlow { allPagerState.currentPage }.collect { current ->
+            val wanted = current == 1
+            if (wanted != allRecent) { allRecent = wanted; selectedPhotos.clear(); reveal = null }
+        }
+    }
+    var albumFromRecent by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(page) { if (page == Page.PHOTOS || page == Page.ALBUMS) albumFromRecent = false }
+    fun backToRecent() { albumFromRecent = false; reveal = null; albumPath = "__ALL__"; albumTitle = "All Photos" }
     LaunchedEffect(viewerItems, viewerIndex) { viewerItems.getOrNull(viewerIndex)?.id?.let { viewerCurrentId = it } }
     val viewerActive = viewerItems.isNotEmpty() && page != Page.MOVE_COPY
     // the whole app stays upright; only the viewer may follow the device's rotation
@@ -366,7 +382,7 @@ private fun GalleryApp() {
         if (viewerItems.isNotEmpty()) {
             val first = viewerItems.getOrNull(viewerIndex)
             viewerOriginId = first?.id
-            viewerOriginTop = first?.let { measuredTileBounds[it.id]?.top } ?: Float.NaN
+            viewerOriginTop = first?.let { shownBounds()[it.id]?.top } ?: Float.NaN
         } else {
             val id = viewerCurrentId
             if (id != null && id != viewerOriginId && !viewerOriginTop.isNaN()) reveal = RevealRequest(id, viewerOriginTop, System.nanoTime())
@@ -530,14 +546,17 @@ private fun GalleryApp() {
         GalleryTheme.LIGHT -> false
         GalleryTheme.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
     }
-    val bg = if (dark) DarkBg else LightBg
-    val surfaceColor = if (dark) DarkSurface else LightSurface
     val textColor = if (dark) DarkText else LightText
     val muted = if (dark) DarkMuted else LightMuted
     // optional: take the accent colours from the wallpaper (Android 12+), the grays stay the app's own
     val dynamicScheme = if (android.os.Build.VERSION.SDK_INT >= 31 && prefs.dynamicColors) {
         if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
     } else null
+    // every theme background carries a slight tint of the second accent
+    val second = dynamicScheme?.secondary ?: if (dark) Color(0xFFBEC6DC) else Color(0xFF565E71)
+    val tintAmount = if (dark) .08f else .07f
+    val bg = androidx.compose.ui.graphics.lerp(if (dark) DarkBg else LightBg, second, tintAmount)
+    val surfaceColor = androidx.compose.ui.graphics.lerp(if (dark) DarkSurface else LightSurface, second, tintAmount)
     val accent = dynamicScheme?.primary ?: if (dark) DarkBlue else LightBlue
     SideEffect {
         activity?.window?.let { window ->
@@ -561,7 +580,7 @@ private fun GalleryApp() {
         background = bg, onBackground = textColor, surface = surfaceColor, onSurface = textColor,
         surfaceVariant = surfaceColor, onSurfaceVariant = muted,
     ) ?: baseScheme.copy(
-        secondary = if (dark) Color(0xFFBEC6DC) else Color(0xFF565E71),
+        secondary = second,
         onSecondary = if (dark) Color(0xFF283041) else Color.White,
     )
 
@@ -588,6 +607,7 @@ private fun GalleryApp() {
             ShortcutRoute.albumPath = null
             selectedPhotos.clear(); selectedAlbums.clear()
             viewerItems = emptyList(); viewerInfo = false
+            albumFromRecent = false
             albumPath = entry.path; albumTitle = entry.name; albumParentOther = entry.other; page = Page.ALBUM
         } else if (scannedOnce) {
             ShortcutRoute.albumPath = null
@@ -607,10 +627,11 @@ private fun GalleryApp() {
                 .sortedByDescending { it.dateTakenMillis }
         }
     }
-    val activePhotos = remember(page, albumPath, photosByAlbum, allPhotosSorted, binPhotos, allRecent) {
+    val recentPhotos = remember(allPhotosSorted) { groupRecent(allPhotosSorted).flatMap { it.photos } }
+    val activePhotos = remember(page, albumPath, photosByAlbum, allPhotosSorted, recentPhotos, binPhotos, allRecent) {
         when (page) {
             Page.BIN -> binPhotos
-            Page.ALBUM -> if (albumPath == "__ALL__") { if (allRecent) groupRecent(allPhotosSorted).flatMap { it.photos } else allPhotosSorted } else photosByAlbum[albumPath].orEmpty()
+            Page.ALBUM -> if (albumPath == "__ALL__") { if (allRecent) recentPhotos else allPhotosSorted } else photosByAlbum[albumPath].orEmpty()
             else -> photosByAlbum[albumPath].orEmpty()
         }
     }
@@ -661,7 +682,7 @@ private fun GalleryApp() {
         // every selected tile that is on screen takes part
         val screenHeight = context.resources.displayMetrics.heightPixels * 1.1f
         val chosen: List<Pair<PhotoItem, Rect>> = items.mapNotNull { item ->
-            val start = if (fromViewer) viewerPhotoBounds else measuredTileBounds[item.id]?.takeIf { it.bottom > 0f && it.top < screenHeight }
+            val start = if (fromViewer) viewerPhotoBounds else shownBounds()[item.id]?.takeIf { it.bottom > 0f && it.top < screenHeight }
             start?.let { item to it }
         }.take(100)
         val limit = if (chosen.size > 16) 240 else 384
@@ -742,6 +763,7 @@ private fun GalleryApp() {
             viewerItems.isNotEmpty() -> { viewerItems = emptyList(); viewerInfo = false; viewerZoom = 1f }
             selectionMode -> clearSelection()
             page == Page.BIN -> { page = binOrigin; clearSelection() }
+            page == Page.ALBUM && albumFromRecent -> backToRecent()
             page == Page.ALBUM && albumParentOther -> { page = Page.OTHER_ALBUMS; albumParentOther = false }
             page == Page.ALBUM -> { page = Page.ALBUMS; albumPath = ""; albumTitle = "" }
             page == Page.OTHER_ALBUMS -> page = Page.ALBUMS
@@ -829,7 +851,7 @@ private fun GalleryApp() {
                                     if (selectedAlbums.isNotEmpty()) {
                                         if (entry.path.isNotEmpty()) { if (entry.path in selectedAlbums) selectedAlbums.remove(entry.path) else selectedAlbums.add(entry.path) }
                                     } else if (entry.id == GalleryAlbumIds.ALL_PHOTOS) {
-                                        allRecent = false; albumPath = "__ALL__"; albumTitle = "All Photos"; albumParentOther = false; page = Page.ALBUM
+                                        allRecent = false; allVisit++; albumPath = "__ALL__"; albumTitle = "All Photos"; albumParentOther = false; page = Page.ALBUM
                                     } else {
                                         albumPath = entry.path; albumTitle = entry.name; albumParentOther = fromOther; page = Page.ALBUM
                                     }
@@ -841,13 +863,45 @@ private fun GalleryApp() {
                                 onScroll = { albumScroll.floatValue = it },
                             )
                         }
-                        Page.ALBUM -> PhotoGrid(
+                        Page.ALBUM -> if (albumPath == "__ALL__") {
+                            HorizontalPager(
+                                state = allPagerState,
+                                flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(allPagerState, snapAnimationSpec = androidx.compose.animation.core.spring(stiffness = 220f)),
+                                modifier = Modifier.fillMaxSize(),
+                                userScrollEnabled = !selectionMode,
+                                key = { it },
+                            ) { tab ->
+                                val list = if (tab == 1) recentPhotos else allPhotosSorted
+                                PhotoGrid(
+                                    showEmpty = scannedOnce, externalState = if (tab == 1) recentGridState else allGridState,
+                                    reveal = if (tab == allPagerState.currentPage) reveal else null,
+                                    photos = list, columns = prefs.columns, selected = selectedPhotos, recent = tab == 1,
+                                    hiddenIds = hiddenPhotoIds,
+                                    onTileBounds = { id, bounds -> if (bounds == null) allBounds[tab].remove(id) else allBounds[tab][id] = bounds },
+                                    selectionMode = selectedPhotos.isNotEmpty(), topSpacer = statusInset + 116.dp,
+                                    bottomSpace = if (selectedPhotos.isNotEmpty()) 78.dp else 16.dp,
+                                    muted = muted, textColor = textColor, accent = accent, line = line,
+                                    onTap = { item ->
+                                        if (selectedPhotos.isNotEmpty()) { if (!selectedPhotos.remove(item.id)) selectedPhotos.add(item.id) }
+                                        else { viewerItems = list; viewerIndex = list.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false }
+                                    },
+                                    onLong = { item -> selectedPhotos.add(item.id); selectedAlbums.clear() },
+                                    onDate = { group -> val allSelected = group.isNotEmpty() && group.all { it.id in selectedPhotos }; group.forEach { if (allSelected) selectedPhotos.remove(it.id) else selectedPhotos.add(it.id) } },
+                                    onZoomColumns = { new -> scope.launch { prefRepository.setColumns(new) } }, onScroll = {},
+                                    onSource = { group ->
+                                        group.photos.firstOrNull()?.let { first ->
+                                            reveal = null; albumFromRecent = true; albumParentOther = false
+                                            albumPath = first.albumPath; albumTitle = File(first.albumPath).name
+                                        }
+                                    },
+                                )
+                            }
+                        } else PhotoGrid(
                             showEmpty = scannedOnce, externalState = albumGridState, reveal = reveal,
                             photos = activePhotos, columns = prefs.columns, selected = selectedPhotos,
-                            recent = albumPath == "__ALL__" && allRecent,
                             hiddenIds = hiddenPhotoIds,
                             onTileBounds = { id, bounds -> if (bounds == null) measuredTileBounds.remove(id) else measuredTileBounds[id] = bounds },
-                            selectionMode = selectedPhotos.isNotEmpty(), topSpacer = statusInset + if (albumPath == "__ALL__") 116.dp else 64.dp,
+                            selectionMode = selectedPhotos.isNotEmpty(), topSpacer = statusInset + 64.dp,
                             bottomSpace = if (selectedPhotos.isNotEmpty()) 78.dp else 16.dp,
                             muted = muted, textColor = textColor, accent = accent, line = line,
                             onTap = { item ->
@@ -943,7 +997,7 @@ private fun GalleryApp() {
                         showGrid = page == Page.ALBUM, showSettings = page != Page.BIN && page != Page.SETTINGS, textColor = textColor, onBack = {
                             when (page) {
                                 Page.BIN -> page = binOrigin
-                                Page.ALBUM -> if (albumParentOther) page = Page.OTHER_ALBUMS else page = Page.ALBUMS
+                                Page.ALBUM -> if (albumFromRecent) backToRecent() else if (albumParentOther) page = Page.OTHER_ALBUMS else page = Page.ALBUMS
                                 Page.OTHER_ALBUMS -> page = Page.ALBUMS
                                 Page.SETTINGS -> page = settingsOrigin
                                 else -> page = Page.PHOTOS
@@ -1005,8 +1059,8 @@ private fun GalleryApp() {
                         },
                     )
                     if (page == Page.ALBUM && albumPath == "__ALL__") AllPhotosTabs(
-                        recent = allRecent, dark = dark, track = surfaceColor, textColor = textColor,
-                        onPick = { value -> if (value != allRecent) { clearSelection(); allRecent = value } },
+                        pager = allPagerState, dark = dark, track = surfaceColor, textColor = textColor,
+                        onPick = { index -> clearSelection(); scope.launch { allPagerState.animateScrollToPage(index, animationSpec = tween(450)) } },
                         modifier = Modifier.padding(top = statusInset + 64.dp),
                     )
                     storageError?.let { Text(it, color = Danger, modifier = Modifier.align(Alignment.Center).padding(24.dp)) }
@@ -1222,7 +1276,7 @@ private fun GalleryApp() {
                     Surface(
                         modifier = Modifier.padding(start = 32.2.dp, end = 32.2.dp, bottom = 51.4.dp).widthIn(max = 347.5.dp).fillMaxWidth().height(298.dp).pointerInput(Unit) { detectTapGestures { } },
                         shape = RoundedCornerShape(46.dp),
-                        color = if (dark) Color(0xFF2B2B2B) else Color(0xFFF1F2F4),
+                        color = surfaceColor,
                         tonalElevation = 0.dp,
                     ) {
                         Box(Modifier.fillMaxSize()) {
@@ -1671,10 +1725,13 @@ private fun SelectionActionBar(isBin: Boolean, isAlbumSelection: Boolean, rename
 }
 
 @Composable
-private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, showEmpty: Boolean = true, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit, collapsedHeader: Dp? = null, reveal: RevealRequest? = null, elastic: Elastic = rememberElastic(), recent: Boolean = false) {
-    var groups by remember { mutableStateOf(emptyList<PhotoGroup>()) }
+private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyGridState? = null, showEmpty: Boolean = true, photos: List<PhotoItem>, columns: Int, selected: Set<String>, hiddenIds: Set<String>, onTileBounds: (String, Rect?) -> Unit, selectionMode: Boolean, topSpacer: Dp, bottomSpace: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTap: (PhotoItem) -> Unit, onLong: (PhotoItem) -> Unit, onDate: (List<PhotoItem>) -> Unit, onZoomColumns: (Int) -> Unit, onScroll: (Float) -> Unit, collapsedHeader: Dp? = null, reveal: RevealRequest? = null, elastic: Elastic = rememberElastic(), recent: Boolean = false, onSource: ((PhotoGroup) -> Unit)? = null) {
+    var loadedGroups by remember { mutableStateOf(emptyList<PhotoGroup>()) }
+    // everything below must see the same list: the row tables are built from it, and reading the live
+    // state from a stale lambda after a column change indexed past them
+    val groups = loadedGroups
     LaunchedEffect(photos, columns, recent) {
-        groups = withContext(Dispatchers.Default) { if (recent) groupRecent(photos) else groupPhotos(photos, columns) }
+        loadedGroups = withContext(Dispatchers.Default) { if (recent) groupRecent(photos) else groupPhotos(photos, columns) }
     }
     val state = externalState ?: rememberLazyGridState()
     val density = LocalDensity.current
@@ -1982,7 +2039,7 @@ private fun PhotoGrid(externalState: androidx.compose.foundation.lazy.grid.LazyG
                 item(span = { GridItemSpan(maxLineSpan) }, key = "heading-${group.key}", contentType = "heading") {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp).heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(group.title, modifier = Modifier.weight(1f), color = muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        group.source?.let { Text("From $it", color = muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp).widthIn(max = 180.dp)) }
+                        group.source?.let { Text("From $it ›", color = muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp).clickable(enabled = onSource != null && !selectionMode) { onSource?.invoke(group) }.padding(horizontal = 10.dp, vertical = 4.dp)) }
                         if (selectionMode) {
                             val allSelected = selected.size >= group.photos.size && group.photos.all { it.id in selected }
                             Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).border(1.5.dp, if (allSelected) accent else muted, RoundedCornerShape(5.dp)).background(if (allSelected) accent else Color.Transparent).clickable { onDate(group.photos) }, contentAlignment = Alignment.Center) {
@@ -3183,17 +3240,21 @@ private fun groupRecent(items: List<PhotoItem>): List<PhotoGroup> {
 }
 
 @Composable
-private fun AllPhotosTabs(recent: Boolean, dark: Boolean, track: Color, textColor: Color, onPick: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+private fun AllPhotosTabs(pager: androidx.compose.foundation.pager.PagerState, dark: Boolean, track: Color, textColor: Color, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(52.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Row(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(track).padding(3.dp)) {
-            listOf(false to "All", true to "Recent").forEach { (value, label) ->
-                val chosen = recent == value
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
-                        .background(if (!chosen) Color.Transparent else if (dark) Color(0xFF3A3A3A) else Color.White)
-                        .clickable { onPick(value) },
-                    contentAlignment = Alignment.Center,
-                ) { Text(label, color = textColor, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal) }
+        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(track).padding(3.dp)) {
+            val half = maxWidth / 2
+            // the chosen chip follows the finger, like the Photos/Albums switcher
+            Box(
+                Modifier.offset { IntOffset((half.toPx() * (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, 1f)).roundToInt(), 0) }
+                    .width(half).fillMaxHeight().clip(RoundedCornerShape(10.dp)).background(if (dark) Color(0xFF3A3A3A) else Color.White),
+            )
+            Row(Modifier.fillMaxSize()) {
+                listOf("All", "Recent").forEachIndexed { index, label ->
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp)).clickable { onPick(index) }, contentAlignment = Alignment.Center) {
+                        Text(label, color = textColor, fontSize = 15.sp, fontWeight = if (pager.currentPage == index) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
             }
         }
     }

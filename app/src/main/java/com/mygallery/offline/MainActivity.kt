@@ -58,6 +58,8 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.gestures.scrollBy
@@ -1471,21 +1473,42 @@ private fun decodeDetailTile(item: PhotoItem, orientation: Int, zoom: Float, pan
 }
 
 @Composable
-private fun ViewerDetailLayer(item: PhotoItem, orientation: Int, zoom: () -> Float, pan: () -> Offset, vw: Float, vh: Float, hidden: Boolean, dismissY: () -> Float) {
+private fun ViewerDetailLayer(item: PhotoItem, orientation: Int, zoom: () -> Float, pan: () -> Offset, quarter: () -> Int, vw: Float, vh: Float, hidden: Boolean, dismissY: () -> Float) {
     var tile by remember(item.id) { mutableStateOf<DetailTile?>(null) }
     LaunchedEffect(item.id, orientation) {
-        androidx.compose.runtime.snapshotFlow { Triple(zoom(), pan().x, pan().y) }.collectLatest { (z, px, py) ->
-            if (z <= 1.3f) { tile = null; return@collectLatest }
+        androidx.compose.runtime.snapshotFlow { Triple(zoom(), pan(), quarter()) }.collectLatest { (z, p, q) ->
+            tile = null
+            if (z <= 1.3f || q < 0) return@collectLatest
             kotlinx.coroutines.delay(180)
-            tile = withContext(Dispatchers.IO) { decodeDetailTile(item, orientation, z, px, py, vw, vh) }
+            // decode as if upright on a screen turned the other way; the drawing below turns it back
+            val local = unturn(p, q)
+            val odd = q % 2 == 1
+            tile = withContext(Dispatchers.IO) { decodeDetailTile(item, orientation, z, local.x, local.y, if (odd) vh else vw, if (odd) vw else vh) }
         }
     }
     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
         val t = tile
-        if (t != null && !hidden && dismissY() == 0f && kotlin.math.abs(t.zoom - zoom()) < .005f && kotlin.math.abs(t.panX - pan().x) < 1f && kotlin.math.abs(t.panY - pan().y) < 1f) {
-            drawImage(t.bitmap, dstOffset = IntOffset(t.left, t.top), dstSize = IntSize(t.width, t.height))
+        val q = quarter()
+        if (t != null && q >= 0 && !hidden && dismissY() == 0f) {
+            val local = unturn(pan(), q)
+            if (kotlin.math.abs(t.zoom - zoom()) < .005f && kotlin.math.abs(t.panX - local.x) < 1f && kotlin.math.abs(t.panY - local.y) < 1f) {
+                val odd = q % 2 == 1
+                val dx = if (odd) ((vw - vh) / 2f).roundToInt() else 0
+                val dy = if (odd) ((vh - vw) / 2f).roundToInt() else 0
+                rotate(q * 90f) {
+                    drawImage(t.bitmap, dstOffset = IntOffset(t.left + dx, t.top + dy), dstSize = IntSize(t.width, t.height))
+                }
+            }
         }
     }
+}
+
+/** A screen offset expressed in the upright frame of a picture turned [quarter] quarter turns clockwise. */
+private fun unturn(o: Offset, quarter: Int): Offset = when (quarter) {
+    1 -> Offset(o.y, -o.x)
+    2 -> Offset(-o.x, -o.y)
+    3 -> Offset(-o.y, o.x)
+    else -> o
 }
 
 /** Small preview of the whole photo with a frame around the part that is on screen. */
@@ -2861,6 +2884,9 @@ private fun ViewerScreen(
     }
     var pan by remember(item.id) { mutableStateOf(Offset.Zero) }
     var zoomLocal by remember(item.id) { mutableFloatStateOf(1f) }
+    // two-finger twist: view only, the file is not changed; starts upright again on the next item
+    var turn by remember(item.id) { mutableFloatStateOf(0f) }
+    val quarter by remember(item.id) { derivedStateOf { if (turn % 90f == 0f) (((turn / 90f).toInt() % 4) + 4) % 4 else -1 } }
     val zoomed by remember(item.id) { derivedStateOf { zoomLocal > 1.01f } }
     val orientation by produceState(1, item.id) {
         value = withContext(Dispatchers.IO) { runCatching { android.media.ExifInterface(item.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1) }
@@ -2883,10 +2909,25 @@ private fun ViewerScreen(
         val fittedWidthPx = if (imageAspect >= viewportAspect) viewportWidthPx else viewportHeightPx * imageAspect
         val fittedHeightPx = if (imageAspect >= viewportAspect) viewportWidthPx / imageAspect else viewportHeightPx
         val itemSidePadding = ((viewportWidth - 52.dp) / 2).coerceAtLeast(0.dp)
+        // extra scale that keeps the picture fitted to the screen at any angle
+        fun turnFit(angle: Float): Float {
+            val sideways = minOf(viewportWidthPx / fittedHeightPx.coerceAtLeast(1f), viewportHeightPx / fittedWidthPx.coerceAtLeast(1f))
+            val k = kotlin.math.sin(Math.toRadians(angle.toDouble())).toFloat()
+            return 1f + (sideways - 1f) * k * k
+        }
+        // on-screen size of the turned picture at zoom 1
+        fun boundW(angle: Float): Float {
+            val r = Math.toRadians(angle.toDouble())
+            return turnFit(angle) * (kotlin.math.abs(kotlin.math.cos(r)).toFloat() * fittedWidthPx + kotlin.math.abs(kotlin.math.sin(r)).toFloat() * fittedHeightPx)
+        }
+        fun boundH(angle: Float): Float {
+            val r = Math.toRadians(angle.toDouble())
+            return turnFit(angle) * (kotlin.math.abs(kotlin.math.sin(r)).toFloat() * fittedWidthPx + kotlin.math.abs(kotlin.math.cos(r)).toFloat() * fittedHeightPx)
+        }
         // pages around the current photo are loaded ahead of time and swapped by visibility, so swiping never shows a blank frame
         Box(
             Modifier.fillMaxSize()
-                .pointerInput(item.id, viewportWidth, viewportHeight) {
+                .pointerInput(item.id, viewportWidth, viewportHeight, imageAspect) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         flingJob?.cancel()
@@ -2896,9 +2937,30 @@ private fun ViewerScreen(
                         var panAcc = Offset.Zero
                         var pastSlop = false
                         val slop = viewConfiguration.touchSlop
+                        var twist = 0f
+                        var turning = false
+                        var twoFingers = false
                         do {
-                            val event = awaitPointerEvent()
+                            // Initial pass: once two fingers are down, this gesture takes them before swipe and tap handling
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (event.changes.any { it.isConsumed }) break
+                            if (!twoFingers && event.changes.count { it.pressed } > 1) {
+                                twoFingers = true
+                                dragAmount = 0f
+                            }
+                            var turnChange = 0f
+                            val spin = event.calculateRotation()
+                            if (turning) {
+                                turnChange = spin
+                            } else {
+                                twist += spin
+                                // the first 12 degrees are ignored, so a plain pinch never tilts the picture
+                                if (kotlin.math.abs(twist) > 12f) {
+                                    turning = true
+                                    pastSlop = true
+                                    turnChange = twist - kotlin.math.sign(twist) * 12f
+                                }
+                            }
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
                             if (!pastSlop) {
@@ -2910,8 +2972,9 @@ private fun ViewerScreen(
                             if (pastSlop) {
                                 val centroid = event.calculateCentroid(useCurrent = false)
                                 val current = zoomLocal
-                                if (zoomChange != 1f || (current > 1f && panChange != Offset.Zero)) {
+                                if (zoomChange != 1f || turnChange != 0f || (current > 1f && panChange != Offset.Zero)) {
                                     val next = (current * zoomChange).coerceIn(1f, maxZoom)
+                                    turn += turnChange
                                     if (next <= 1f) {
                                         zoomLocal = 1f
                                         pan = Offset.Zero
@@ -2919,25 +2982,56 @@ private fun ViewerScreen(
                                         val c = Offset(centroid.x - size.width / 2f, centroid.y - size.height / 2f)
                                         val ratio = next / current.coerceAtLeast(1f)
                                         val pc = panChange * (1f + .3f * (current - 1f)).coerceIn(1f, 2f)
-                                        val anchored = Offset(c.x - ratio * (c.x - pan.x) + pc.x, c.y - ratio * (c.y - pan.y) + pc.y)
-                                        val maxX = ((fittedWidthPx * next - size.width) / 2f).coerceAtLeast(0f)
-                                        val maxY = ((fittedHeightPx * next - size.height) / 2f).coerceAtLeast(0f)
-                                        pan = Offset(anchored.x.coerceIn(-maxX, maxX), anchored.y.coerceIn(-maxY, maxY))
+                                        // zoom and turn about the point between the fingers
+                                        val r = Math.toRadians(turnChange.toDouble())
+                                        val cosR = kotlin.math.cos(r).toFloat()
+                                        val sinR = kotlin.math.sin(r).toFloat()
+                                        val vx = (pan.x - c.x) * ratio
+                                        val vy = (pan.y - c.y) * ratio
+                                        val anchored = Offset(c.x + vx * cosR - vy * sinR + pc.x, c.y + vx * sinR + vy * cosR + pc.y)
+                                        val maxX = ((boundW(turn) * next - size.width) / 2f).coerceAtLeast(0f)
+                                        val maxY = ((boundH(turn) * next - size.height) / 2f).coerceAtLeast(0f)
+                                        // no edge limits in the middle of a twist; they apply again on release
+                                        pan = if (turning) anchored else Offset(anchored.x.coerceIn(-maxX, maxX), anchored.y.coerceIn(-maxY, maxY))
                                         zoomLocal = next
                                     }
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                                     event.changes.firstOrNull()?.let { tracker.addPosition(it.uptimeMillis, it.position) }
                                 }
                             }
+                            if (twoFingers) event.changes.forEach { it.consume() }
                         } while (event.changes.any { it.pressed })
                         val endZoom = zoomLocal
-                        if (endZoom <= 1.02f) {
+                        if (turn % 90f != 0f) {
+                            // settle on the nearest quarter turn
+                            val fromTurn = turn
+                            val toTurn = (turn / 90f).roundToInt() * 90f
+                            val fromPan = pan
+                            val toZoom = if (endZoom <= 1.02f) 1f else endZoom
+                            val r = Math.toRadians((toTurn - fromTurn).toDouble())
+                            val cosR = kotlin.math.cos(r).toFloat()
+                            val sinR = kotlin.math.sin(r).toFloat()
+                            val maxX = ((boundW(toTurn) * toZoom - size.width) / 2f).coerceAtLeast(0f)
+                            val maxY = ((boundH(toTurn) * toZoom - size.height) / 2f).coerceAtLeast(0f)
+                            val toPan = if (toZoom <= 1f) Offset.Zero else Offset(
+                                (fromPan.x * cosR - fromPan.y * sinR).coerceIn(-maxX, maxX),
+                                (fromPan.x * sinR + fromPan.y * cosR).coerceIn(-maxY, maxY),
+                            )
+                            flingJob = gestureScope.launch {
+                                androidx.compose.animation.core.animate(0f, 1f, animationSpec = tween(260)) { f, _ ->
+                                    turn = fromTurn + (toTurn - fromTurn) * f
+                                    zoomLocal = endZoom + (toZoom - endZoom) * f
+                                    pan = Offset(fromPan.x + (toPan.x - fromPan.x) * f, fromPan.y + (toPan.y - fromPan.y) * f)
+                                }
+                                turn = ((toTurn % 360f) + 360f) % 360f
+                            }
+                        } else if (endZoom <= 1.02f) {
                             zoomLocal = 1f; pan = Offset.Zero
                         } else if (pastSlop) {
                             val v = tracker.calculateVelocity()
                             val decay = androidx.compose.animation.splineBasedDecay<Float>(this)
-                            val maxX = ((fittedWidthPx * endZoom - size.width) / 2f).coerceAtLeast(0f)
-                            val maxY = ((fittedHeightPx * endZoom - size.height) / 2f).coerceAtLeast(0f)
+                            val maxX = ((boundW(turn) * endZoom - size.width) / 2f).coerceAtLeast(0f)
+                            val maxY = ((boundH(turn) * endZoom - size.height) / 2f).coerceAtLeast(0f)
                             if (kotlin.math.abs(v.x) > 150f || kotlin.math.abs(v.y) > 150f) {
                                 flingJob = gestureScope.launch {
                                     val ax = androidx.compose.animation.core.Animatable(pan.x)
@@ -2987,8 +3081,8 @@ private fun ViewerScreen(
                             val targetOffset = if (targetScale == 1f) Offset.Zero else {
                                 val ratio = targetScale / current.coerceAtLeast(1f)
                                 val raw = Offset(start.x - ratio * (start.x - pan.x), start.y - ratio * (start.y - pan.y))
-                                val maxX = ((fittedWidthPx * targetScale - viewportWidthPx) / 2f).coerceAtLeast(0f)
-                                val maxY = ((fittedHeightPx * targetScale - viewportHeightPx) / 2f).coerceAtLeast(0f)
+                                val maxX = ((boundW(turn) * targetScale - viewportWidthPx) / 2f).coerceAtLeast(0f)
+                                val maxY = ((boundH(turn) * targetScale - viewportHeightPx) / 2f).coerceAtLeast(0f)
                                 Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
                             }
                             gestureScope.launch {
@@ -3018,13 +3112,16 @@ private fun ViewerScreen(
                         Modifier.fillMaxSize()
                             .graphicsLayer {
                                 alpha = if (isCurrent && !hidden) 1f else 0f
-                                if (isCurrent) { scaleX = zoomLocal; scaleY = zoomLocal; translationX = pan.x; translationY = pan.y + dismissY }
+                                if (isCurrent) {
+                                    val shown = zoomLocal * turnFit(turn)
+                                    scaleX = shown; scaleY = shown; rotationZ = turn; translationX = pan.x; translationY = pan.y + dismissY
+                                }
                             }
                             .then(
                                 if (isCurrent) Modifier.onGloballyPositioned { coordinates ->
                                     val visualBounds = coordinates.boundsInRoot()
-                                    val width = fittedWidthPx * zoomLocal
-                                    val height = fittedHeightPx * zoomLocal
+                                    val width = boundW(turn) * zoomLocal
+                                    val height = boundH(turn) * zoomLocal
                                     onPhotoBounds(Rect(visualBounds.center.x - width / 2f, visualBounds.center.y - height / 2f, visualBounds.center.x + width / 2f, visualBounds.center.y + height / 2f))
                                 } else Modifier,
                             ),
@@ -3052,13 +3149,23 @@ private fun ViewerScreen(
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(42.dp))
             }
             if (!item.isVideo && !com.mygallery.offline.data.MediaTypes.isAnimated(item.extension)) {
-                ViewerDetailLayer(item, orientation, { zoomLocal }, { pan }, viewportWidthPx, viewportHeightPx, hidden) { dismissY }
+                ViewerDetailLayer(item, orientation, { zoomLocal }, { pan }, { quarter }, viewportWidthPx, viewportHeightPx, hidden) { dismissY }
             }
-            if (!item.isVideo && displayW > 0 && displayH > 0) {
+            if (!item.isVideo && displayW > 0 && displayH > 0 && quarter >= 0) {
+                val q = quarter
+                val odd = q % 2 == 1
+                val fit = turnFit(q * 90f)
                 ViewerMiniMap(
-                    item = item, aspect = displayW.toFloat() / displayH, visible = miniVisible, zoom = { zoomLocal }, pan = { pan },
-                    vw = viewportWidthPx, vh = viewportHeightPx, fittedW = fittedWidthPx, fittedH = fittedHeightPx,
-                    modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(top = 72.dp, end = 12.dp),
+                    item = item, aspect = displayW.toFloat() / displayH, visible = miniVisible, zoom = { zoomLocal }, pan = { unturn(pan, q) },
+                    vw = if (odd) viewportHeightPx else viewportWidthPx, vh = if (odd) viewportWidthPx else viewportHeightPx,
+                    fittedW = fittedWidthPx * fit, fittedH = fittedHeightPx * fit,
+                    modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(top = 72.dp, end = 12.dp).graphicsLayer {
+                        rotationZ = q * 90f
+                        if (odd) {
+                            translationX = -((size.height - size.width) / 2f).coerceAtLeast(0f)
+                            translationY = ((size.width - size.height) / 2f).coerceAtLeast(0f)
+                        }
+                    },
                 )
             }
         }

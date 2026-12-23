@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material3.*
@@ -194,6 +195,8 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
     var position by remember { mutableIntStateOf(startMs) }
     var duration by remember { mutableIntStateOf(0) }
     var seeking by remember { mutableStateOf(false) }
+    var loop by remember { mutableStateOf(false) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     BackHandler(onBack = onClose)
     DisposableEffect(Unit) {
         val previous = activity?.requestedOrientation
@@ -233,6 +236,8 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                 val view = VideoView(c)
                 view.setOnPreparedListener { player ->
                     duration = player.duration
+                    mediaPlayer = player
+                    player.isLooping = loop
                     // open the way the video was shot
                     activity?.requestedOrientation = if (player.videoWidth > player.videoHeight)
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -284,10 +289,6 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                 }) { Icon(Icons.Outlined.PhotoCamera, "Capture frame", tint = Color.White) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
-                IconButton(onClick = {
-                    val landscape = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                    activity?.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                }, modifier = Modifier.align(Alignment.End)) { Icon(Icons.Outlined.ScreenRotation, "Rotate", tint = Color.White) }
                 Text("${clock(position)} / ${clock(duration)}", color = Color.White, fontSize = 14.sp)
                 Slider(
                     value = position.toFloat().coerceIn(0f, duration.toFloat()),
@@ -296,10 +297,23 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                     onValueChangeFinished = { seeking = false },
                     colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary),
                 )
-                IconButton(onClick = {
-                    if (!playing && duration > 0 && position >= duration) { position = 0; video?.seekTo(0) }
-                    playing = !playing
-                }) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(34.dp)) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        if (!playing && duration > 0 && position >= duration) { position = 0; video?.seekTo(0) }
+                        playing = !playing
+                    }) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(34.dp)) }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = {
+                        loop = !loop
+                        runCatching { mediaPlayer?.isLooping = loop }
+                        // switched on after the video already ended: start it again
+                        if (loop && !playing && duration > 0 && position >= duration) { position = 0; video?.seekTo(0); playing = true }
+                    }) { Icon(Icons.Outlined.Repeat, if (loop) "Loop on" else "Loop off", tint = if (loop) MaterialTheme.colorScheme.primary else Color.White) }
+                    IconButton(onClick = {
+                        val landscape = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                        activity?.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }) { Icon(Icons.Outlined.ScreenRotation, "Rotate", tint = Color.White) }
+                }
             }
         }
         shot?.let { current ->

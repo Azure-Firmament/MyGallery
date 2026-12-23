@@ -1,0 +1,92 @@
+package com.mygallery.offline.data
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.exifinterface.media.ExifInterface
+import java.io.File
+import java.io.FileNotFoundException
+import java.security.SecureRandom
+import java.util.Locale
+
+/** Hands files to other apps under a random number instead of their real name. The originals are untouched. */
+class ShareProvider : ContentProvider() {
+    companion object {
+        private const val STORE = "shared_names"
+
+        fun uriFor(context: Context, file: File): Uri {
+            val store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+            val random = SecureRandom()
+            var token: String
+            do { token = (1..16).joinToString("") { random.nextInt(10).toString() } } while (store.contains(token))
+            store.edit().putString(token, file.absolutePath).apply()
+            val extension = file.extension.lowercase(Locale.ROOT)
+            val name = if (extension.isEmpty()) token else "$token.$extension"
+            return Uri.Builder().scheme("content").authority("${context.packageName}.share").appendPath(name).build()
+        }
+    }
+
+    override fun onCreate(): Boolean = true
+
+    /** The file to send. A picture with a name in its metadata is sent as a copy carrying the number instead. */
+    @Synchronized
+    private fun served(uri: Uri): File? {
+        val host = context ?: return null
+        val name = uri.lastPathSegment ?: return null
+        val token = name.substringBefore('.')
+        val path = host.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(token, null) ?: return null
+        val original = File(path)
+        if (!original.isFile) return null
+        if (original.extension.lowercase(Locale.ROOT) !in setOf("jpg", "jpeg", "png", "webp")) return original
+        return try {
+            if (!ExifInterface(original.path).hasAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION)) return original
+            val folder = File(host.cacheDir, "shared").also { it.mkdirs() }
+            val copy = File(folder, name)
+            if (!copy.isFile) {
+                original.copyTo(copy, overwrite = true)
+                ExifInterface(copy.path).apply {
+                    setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, token)
+                    saveAttributes()
+                }
+            }
+            copy
+        } catch (_: Exception) {
+            original
+        }
+    }
+
+    override fun getType(uri: Uri): String {
+        val extension = uri.lastPathSegment.orEmpty().substringAfterLast('.', "")
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+    }
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
+        val file = served(uri) ?: return null
+        val columns: Array<String> = projection?.map { it }?.toTypedArray() ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val row: Array<Any?> = Array(columns.size) { i ->
+            when (columns[i]) {
+                OpenableColumns.DISPLAY_NAME, "title" -> uri.lastPathSegment
+                OpenableColumns.SIZE -> file.length()
+                "mime_type" -> getType(uri)
+                else -> null
+            }
+        }
+        return MatrixCursor(columns, 1).apply { addRow(row) }
+    }
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (mode != "r") throw SecurityException("Read only")
+        val file = served(uri) ?: throw FileNotFoundException(uri.toString())
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}

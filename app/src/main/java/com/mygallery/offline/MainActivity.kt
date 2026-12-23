@@ -127,6 +127,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -554,9 +555,9 @@ private fun GalleryApp() {
     } else null
     // every theme background carries a slight tint of the second accent
     val second = dynamicScheme?.secondary ?: if (dark) Color(0xFFBEC6DC) else Color(0xFF565E71)
-    val tintAmount = if (dark) .08f else .07f
-    val bg = androidx.compose.ui.graphics.lerp(if (dark) DarkBg else LightBg, second, tintAmount)
-    val surfaceColor = androidx.compose.ui.graphics.lerp(if (dark) DarkSurface else LightSurface, second, tintAmount)
+    val tint = second.copy(alpha = if (dark) .11f else .08f)
+    val bg = tint.compositeOver(if (dark) DarkBg else LightBg)
+    val surfaceColor = tint.compositeOver(if (dark) DarkSurface else LightSurface)
     val accent = dynamicScheme?.primary ?: if (dark) DarkBlue else LightBlue
     SideEffect {
         activity?.window?.let { window ->

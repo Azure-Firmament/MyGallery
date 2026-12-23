@@ -468,28 +468,6 @@ private fun GalleryApp() {
         }
     }
 
-    LaunchedEffect(rootPagerState) {
-        androidx.compose.runtime.snapshotFlow { rootPagerState.isScrollInProgress }.collect { moving ->
-            if (!moving) return@collect
-            val fromPhotos = rootPagerState.settledPage == 0
-            val c = (if (fromPhotos) photoScroll.floatValue else albumScroll.floatValue).coerceIn(0f, 1f)
-            val dv = (if (fromPhotos) albumScroll.floatValue else photoScroll.floatValue).coerceIn(0f, 1f)
-            if (kotlin.math.abs(c - dv) < .02f || (c >= 1f && dv >= 1f)) return@collect
-            val targetPx = c * with(syncDensity) { 96.dp.toPx() }
-            if (fromPhotos) {
-                kotlinx.coroutines.withTimeoutOrNull(400) { androidx.compose.runtime.snapshotFlow { albumListState.layoutInfo.totalItemsCount }.first { it > 0 } }
-                albumListState.scrollToItem(0, 0)
-                if (targetPx > 0f) albumListState.scrollBy(targetPx)
-                albumScroll.floatValue = c
-            } else {
-                kotlinx.coroutines.withTimeoutOrNull(400) { androidx.compose.runtime.snapshotFlow { photoGridState.layoutInfo.totalItemsCount }.first { it > 0 } }
-                photoGridState.scrollToItem(0, 0)
-                if (targetPx > 0f) photoGridState.scrollBy(targetPx)
-                photoScroll.floatValue = c
-            }
-        }
-    }
-
     DisposableEffect(context) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) { refreshTick++ }
@@ -835,7 +813,7 @@ private fun GalleryApp() {
                     textColor = textColor, muted = muted, accent = accent, line = line,
                     onBack = { page = moveReturnPage; if (moveFromViewer) clearSelection() },
                     onPick = { entry -> pendingDestination = entry; dialog = "move_method" },
-                    onCreateAlbum = { textInput = ""; dialog = "new_album" },
+                    onCreateAlbum = { textInput = "New album"; dialog = "new_album" },
                 )
                 else -> Box(Modifier.fillMaxSize().background(bg)) {
                     when (page) {
@@ -1013,7 +991,7 @@ private fun GalleryApp() {
                         onPhotos = { if (page == Page.PHOTOS) scope.launch { photoGridState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(450)) } },
                         onAlbums = { if (page == Page.ALBUMS) scope.launch { albumListState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(1, animationSpec = tween(450)) } },
                         onGrid = { if (page == Page.PHOTOS) startSelect() else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { openSettings() },
-                        onAdd = { textInput = ""; dialog = "new_album" },
+                        onAdd = { textInput = "New album"; dialog = "new_album" },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
                     ) }
                     if (selectionMode) SelectionTopBar(
@@ -1231,7 +1209,7 @@ private fun GalleryApp() {
                         "move" -> {
                             Text("Choose an album", color = muted, modifier = Modifier.padding(bottom = 8.dp))
                             albumEntries.forEach { entry -> SheetRow(entry.name, onClick = { pendingDestination = entry; sheet = "move_method" }) }
-                            SheetRow("Create New Album", onClick = { textInput = ""; dialog = "new_album"; sheet = null })
+                            SheetRow("Create New Album", onClick = { textInput = "New album"; dialog = "new_album"; sheet = null })
                         }
                         "move_method" -> {
                             SheetRow("Copy", onClick = { moveSelected(repository, selectedPhotos, photosForPage, pendingDestination, true, scope, ::showToast, ::doRefresh, ::clearSelection); sheet = null })
@@ -1287,11 +1265,12 @@ private fun GalleryApp() {
         )
         if (dialog != null) {
             when (dialog) {
-                "rename_photo", "rename_viewer", "rename_album", "new_album" -> AlertDialog(
-                    onDismissRequest = { dialog = null },
-                    title = { Text(when (dialog) { "rename_album" -> "Rename album"; "new_album" -> "New album"; else -> "Rename" }) },
-                    text = { OutlinedTextField(value = textInput, onValueChange = { textInput = it }, singleLine = true, label = { Text(if (dialog == "new_album") "Album name" else "Name") }) },
-                    confirmButton = { TextButton(onClick = {
+                "rename_photo", "rename_viewer", "rename_album", "new_album" -> com.mygallery.offline.ui.NameDialog(
+                    title = when (dialog) { "rename_album" -> "Rename album"; "new_album" -> "New album"; else -> "Rename" },
+                    value = textInput, onValueChange = { textInput = it },
+                    surface = surfaceColor, textColor = textColor, accent = accent,
+                    onCancel = { dialog = null },
+                    onOk = {
                         val type = dialog
                         dialog = null
                         when (type) {
@@ -1321,8 +1300,7 @@ private fun GalleryApp() {
                                     .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
                             }
                         }
-                    }) { Text(if (dialog == "new_album") "Create" else "Rename", color = accent) } },
-                    dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
+                    },
                 )
                 "move_method" -> Dialog(onDismissRequest = { dialog = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
                     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { dialog = null }, contentAlignment = Alignment.BottomCenter) {

@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -21,6 +22,15 @@ import java.util.Locale
 class ShareProvider : ContentProvider() {
     companion object {
         private const val STORE = "shared_names"
+
+        /** Width and height as the picture is seen (EXIF rotation applied), so share sheets don't crop it to a square. */
+        fun previewSize(file: File): Pair<Int, Int>? = runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val orientation = runCatching { ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1)
+            if (orientation in 5..8) bounds.outHeight to bounds.outWidth else bounds.outWidth to bounds.outHeight
+        }.getOrNull()
 
         fun uriFor(context: Context, file: File): Uri {
             val store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
@@ -70,12 +80,15 @@ class ShareProvider : ContentProvider() {
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
         val file = served(uri) ?: return null
-        val columns: Array<String> = projection?.map { it }?.toTypedArray() ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val columns: Array<String> = projection?.map { it }?.toTypedArray() ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, "width", "height")
+        val dimensions = if ("width" in columns || "height" in columns) previewSize(file) else null
         val row: Array<Any?> = Array(columns.size) { i ->
             when (columns[i]) {
                 OpenableColumns.DISPLAY_NAME, "title" -> uri.lastPathSegment
                 OpenableColumns.SIZE -> file.length()
                 "mime_type" -> getType(uri)
+                "width" -> dimensions?.first
+                "height" -> dimensions?.second
                 else -> null
             }
         }
@@ -96,10 +109,10 @@ class ShareProvider : ContentProvider() {
 /** Lists the items around the shared ones, for share sheets that let you tick more (Android 15+). */
 class ShareMoreProvider : ContentProvider() {
     companion object {
-        @Volatile private var offered: Pair<List<Uri>, Int> = emptyList<Uri>() to 0
+        @Volatile private var offered: Triple<List<Uri>, List<File>, Int> = Triple(emptyList(), emptyList(), 0)
 
-        fun offer(context: Context, uris: List<Uri>, position: Int): Uri {
-            offered = uris to position
+        fun offer(context: Context, uris: List<Uri>, files: List<File>, position: Int): Uri {
+            offered = Triple(uris, files, position)
             return Uri.parse("content://${context.packageName}.sharemore/items")
         }
     }
@@ -107,9 +120,12 @@ class ShareMoreProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     private fun list(): Cursor {
-        val (uris, position) = offered
-        val cursor = MatrixCursor(arrayOf("uri"), uris.size)
-        uris.forEach { cursor.addRow(arrayOf<Any>(it.toString())) }
+        val (uris, files, position) = offered
+        val cursor = MatrixCursor(arrayOf("uri", "width", "height"), uris.size)
+        uris.forEachIndexed { i, uri ->
+            val dimensions = ShareProvider.previewSize(files[i])
+            cursor.addRow(arrayOf<Any?>(uri.toString(), dimensions?.first, dimensions?.second))
+        }
         cursor.extras = Bundle().apply { putInt("position", position) }
         return cursor
     }

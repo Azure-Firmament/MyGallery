@@ -3546,7 +3546,7 @@ private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem
         intent.clipData = clip
         val chooser = Intent.createChooser(intent, "Share photos")
         if (canAddMore && shown.size > uris.size) {
-            val more = ShareMoreProvider.offer(context, shownUris, shownUris.indexOf(uris.first()))
+            val more = ShareMoreProvider.offer(context, shownUris, shown.map { File(it.path) }, shownUris.indexOf(uris.first()))
             val all = android.content.ClipData("Photos", arrayOf(mime), android.content.ClipData.Item(more))
             shownUris.forEach { all.addItem(android.content.ClipData.Item(it)) }
             chooser.clipData = all

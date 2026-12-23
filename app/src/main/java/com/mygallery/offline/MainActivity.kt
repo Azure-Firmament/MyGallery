@@ -89,6 +89,7 @@ import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import com.mygallery.offline.data.MediaImport
 import com.mygallery.offline.data.ShareProvider
+import com.mygallery.offline.data.ShareMoreProvider
 import com.mygallery.offline.data.VideoDurations
 import kotlinx.coroutines.async
 import androidx.compose.material.icons.outlined.Check
@@ -1019,7 +1020,7 @@ private fun GalleryApp() {
                         },
                         onAction = { action ->
                             when (action) {
-                                "Share" -> if (selectedAlbums.isNotEmpty()) sharePhotos(context, selectedAlbumEntries.flatMap { it.photos }) else sharePhotos(context, photosForPage.filter { it.id in selectedPhotos })
+                                "Share" -> if (selectedAlbums.isNotEmpty()) sharePhotos(context, selectedAlbumEntries.flatMap { it.photos }) else sharePhotos(context, photosForPage.filter { it.id in selectedPhotos }, around = photosForPage)
                                 "Move/Copy" -> {
                                     moveSources = photosForPage.filter { it.id in selectedPhotos }
                                     moveReturnPage = page; moveFromViewer = false; page = Page.MOVE_COPY
@@ -1131,7 +1132,7 @@ private fun GalleryApp() {
                             showToast("Date updated")
                         }
                     },
-                    onMore = { sheet = "viewer_more" }, onShare = { sharePhotos(context, listOfNotNull(viewerItems.getOrNull(viewerIndex))) },
+                    onMore = { sheet = "viewer_more" }, onShare = { sharePhotos(context, listOfNotNull(viewerItems.getOrNull(viewerIndex)), around = viewerItems) },
                     onEdit = { editPhoto(context, viewerItems.getOrNull(viewerIndex)) },
                     bg = Color.Black,
                 )
@@ -3048,9 +3049,13 @@ private fun ViewerScreen(
                 // 15. swipe down closes the viewer like Back
                 .pointerInput(item.id, !zoomed) {
                     if (zoomed) return@pointerInput
+                    var travelled = 0f
                     detectVerticalDragGestures(
-                        onVerticalDrag = { change, amount -> change.consume(); dismissY = (dismissY + amount).coerceAtLeast(0f) },
+                        onDragStart = { travelled = 0f },
+                        onVerticalDrag = { change, amount -> change.consume(); travelled += amount; dismissY = (dismissY + amount).coerceAtLeast(0f) },
                         onDragEnd = {
+                            // swipe up on a photo or GIF opens the share sheet
+                            if (travelled < -90.dp.toPx() && dismissY == 0f && !item.isVideo && !item.isTrashed) onShare()
                             if (dismissY > 110.dp.toPx()) onBack()
                             else gestureScope.launch { androidx.compose.animation.core.animate(dismissY, 0f, animationSpec = tween(180)) { v, _ -> dismissY = v } }
                         },
@@ -3520,15 +3525,36 @@ private fun startPhotoDrag(view: android.view.View, context: android.content.Con
     }.getOrDefault(false)
 }
 
-private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem>) {
+private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem>, around: List<PhotoItem> = photos) {
     if (photos.isEmpty()) return
     runCatching {
-        val uris = photos.map { ShareProvider.uriFor(context, File(it.path)) }
+        // Android 15+: the share sheet can show the neighbouring items too, so more can be ticked there
+        val ids = photos.mapTo(HashSet()) { it.id }
+        val first = around.indexOfFirst { it.id in ids }
+        val canAddMore = android.os.Build.VERSION.SDK_INT >= 35 && first >= 0 && photos.size <= 100
+        val nearby = if (canAddMore) around.filterIndexed { i, p -> p.id in ids || (i >= first - 30 && i <= first + 60) } else photos
+        val shown = if (nearby.count { it.id in ids } == photos.size) nearby else photos
+        val shownUris = shown.map { ShareProvider.uriFor(context, File(it.path)) }
+        val uris = shownUris.filterIndexed { i, _ -> shown[i].id in ids }
         val mime = if (photos.all { it.isVideo }) "video/*" else if (photos.any { it.isVideo }) "*/*" else "image/*"
         val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_STREAM, uris.first()) }
         else Intent(Intent.ACTION_SEND_MULTIPLE).apply { type = mime; putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)) }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(Intent.createChooser(intent, "Share photos"))
+        // without ClipData the share sheet itself gets no read permission, and can only show the file name
+        val clip = android.content.ClipData("Photos", arrayOf(mime), android.content.ClipData.Item(uris.first()))
+        uris.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+        intent.clipData = clip
+        val chooser = Intent.createChooser(intent, "Share photos")
+        if (canAddMore && shown.size > uris.size) {
+            val more = ShareMoreProvider.offer(context, shownUris, shownUris.indexOf(uris.first()))
+            val all = android.content.ClipData("Photos", arrayOf(mime), android.content.ClipData.Item(more))
+            shownUris.forEach { all.addItem(android.content.ClipData.Item(it)) }
+            chooser.clipData = all
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            chooser.putExtra(Intent.EXTRA_CHOOSER_ADDITIONAL_CONTENT_URI, more)
+            chooser.putExtra(Intent.EXTRA_CHOOSER_FOCUSED_ITEM_POSITION, 0)
+        }
+        context.startActivity(chooser)
     }.onFailure { Toast.makeText(context, it.message ?: "Could not share photos", Toast.LENGTH_SHORT).show() }
 }
 

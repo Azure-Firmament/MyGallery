@@ -405,6 +405,7 @@ private fun GalleryApp() {
     var viewerInfo by remember { mutableStateOf(false) }
     var viewerZoom by remember { mutableFloatStateOf(1f) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var batchItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var selectMode by remember { mutableStateOf(false) }
     var glideArmed by remember { mutableStateOf(false) }
     val peek = remember { PeekState() }
@@ -1172,6 +1173,10 @@ private fun GalleryApp() {
                         "photo_more" -> {
                             if (selectedPhotos.size == 1) SheetRow("Rename", onClick = { textInput = photosForPage.firstOrNull { it.id in selectedPhotos }?.displayName.orEmpty(); dialog = "rename_photo"; sheet = null })
                             SheetRow("Details", onClick = { sheet = "details" })
+                            if (photosForPage.none { it.id in selectedPhotos && it.isTrashed }) SheetRow("Edit date and time", onClick = {
+                                batchItems = photosForPage.filter { it.id in selectedPhotos }
+                                sheet = null
+                            })
                             if (selectedPhotos.size == 1) SheetRow("Set as wallpaper", onClick = { setWallpaper(context, photosForPage.firstOrNull { it.id in selectedPhotos }); sheet = null })
                         }
                         "details" -> {
@@ -1248,6 +1253,24 @@ private fun GalleryApp() {
                     }
                 }
             }
+        }
+
+        if (batchItems.isNotEmpty()) {
+            fun takenMillis(p: PhotoItem): Long = metaOverrides[p.path] ?: p.metaDateMillis.takeIf { it > 0L } ?: p.modifiedAtMillis
+            BatchDateDialog(takenMillis(batchItems.first()), batchItems.size, onCancel = { batchItems = emptyList() }, onApply = { date, time ->
+                val zone = ZoneId.systemDefault()
+                val changes = batchItems.associate { p ->
+                    val old = Instant.ofEpochMilli(takenMillis(p)).atZone(zone).toLocalDateTime()
+                    p.path to (date ?: old.toLocalDate()).atTime(time ?: old.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
+                }
+                batchItems = emptyList()
+                clearSelection()
+                scope.launch {
+                    withContext(Dispatchers.IO) { com.mygallery.offline.data.MetaDateStore.setAll(context, changes) }
+                    metaOverrides = metaOverrides + changes
+                    showToast(if (prefs.useMetaDate) "Updated ${changes.size}" else "Saved. Turn on “Use the photo’s taken date” to see it")
+                }
+            })
         }
 
         val draft = shortcutDraft
@@ -1571,55 +1594,108 @@ private fun ViewerMiniMap(item: PhotoItem, aspect: Float, visible: Boolean, zoom
     }
 }
 
+/** One row of scroll wheels. Date uses pickers 0..2 (day, month, year), time uses 3..5 (hour, minute, second). */
 @Composable
-private fun MetaDateDialog(initialMillis: Long, onCancel: () -> Unit, onSet: (Long) -> Unit) {
+private fun DateTimeWheels(initial: java.time.LocalDateTime, time: Boolean, pickers: Array<android.widget.NumberPicker?>) {
+    val pickerTextColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    Row(Modifier.fillMaxWidth()) {
+        (if (time) listOf("HH", "MM", "SS") else listOf("DD", "MM", "YYYY")).forEach { Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp) }
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = Modifier.fillMaxWidth(),
+        factory = { ctx ->
+            android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER
+                fun picker(min: Int, max: Int, current: Int, twoDigits: Boolean) = android.widget.NumberPicker(ctx).apply {
+                    minValue = min; maxValue = max; value = current
+                    wrapSelectorWheel = twoDigits
+                    if (twoDigits) setFormatter { "%02d".format(it) }
+                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    if (android.os.Build.VERSION.SDK_INT >= 29) textColor = pickerTextColor
+                }
+                val wheels = if (time) {
+                    listOf(picker(0, 23, initial.hour, true), picker(0, 59, initial.minute, true), picker(0, 59, initial.second, true))
+                } else {
+                    val day = picker(1, 31, initial.dayOfMonth, true)
+                    val month = picker(1, 12, initial.monthValue, true)
+                    val year = picker(1970, 2100, initial.year, false)
+                    fun fitDay() { day.maxValue = java.time.YearMonth.of(year.value, month.value).lengthOfMonth() }
+                    fitDay()
+                    day.value = initial.dayOfMonth.coerceAtMost(day.maxValue)
+                    month.setOnValueChangedListener { _, _, _ -> fitDay() }
+                    year.setOnValueChangedListener { _, _, _ -> fitDay() }
+                    listOf(day, month, year)
+                }
+                wheels.forEachIndexed { i, wheel ->
+                    pickers[(if (time) 3 else 0) + i] = wheel
+                    addView(wheel, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                }
+            }
+        },
+    )
+}
+
+private fun pickedDate(pickers: Array<android.widget.NumberPicker?>, fallback: java.time.LocalDateTime): LocalDate {
+    val d = pickers[0]?.value ?: fallback.dayOfMonth
+    val m = pickers[1]?.value ?: fallback.monthValue
+    val y = pickers[2]?.value ?: fallback.year
+    return LocalDate.of(y, m, d.coerceAtMost(java.time.YearMonth.of(y, m).lengthOfMonth()))
+}
+
+private fun pickedTime(pickers: Array<android.widget.NumberPicker?>, fallback: java.time.LocalDateTime): java.time.LocalTime =
+    java.time.LocalTime.of(pickers[3]?.value ?: fallback.hour, pickers[4]?.value ?: fallback.minute, pickers[5]?.value ?: fallback.second)
+
+@Composable
+private fun MetaDateDialog(initialMillis: Long, timeOnly: Boolean = false, onCancel: () -> Unit, onSet: (Long) -> Unit) {
     val zone = ZoneId.systemDefault()
     val initial = Instant.ofEpochMilli(initialMillis).atZone(zone).toLocalDateTime()
-    val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(3) }
-    val pickerTextColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(6) }
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Set date") },
+        title = { Text(if (timeOnly) "Set time" else "Set date") },
+        text = { Column(Modifier.fillMaxWidth()) { DateTimeWheels(initial, timeOnly, pickers) } },
+        confirmButton = {
+            TextButton(onClick = {
+                val value = if (timeOnly) initial.toLocalDate().atTime(pickedTime(pickers, initial))
+                else pickedDate(pickers, initial).atTime(initial.toLocalTime())
+                onSet(value.atZone(zone).toInstant().toEpochMilli())
+            }) { Text("SET") }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
+    )
+}
+
+/** Edits many items at once. Only the ticked part changes; each item keeps its own value for the other. */
+@Composable
+private fun BatchDateDialog(initialMillis: Long, count: Int, onCancel: () -> Unit, onApply: (LocalDate?, java.time.LocalTime?) -> Unit) {
+    val initial = Instant.ofEpochMilli(initialMillis).atZone(ZoneId.systemDefault()).toLocalDateTime()
+    val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(6) }
+    var changeDate by remember { mutableStateOf(true) }
+    var changeTime by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Edit $count item${if (count == 1) "" else "s"}") },
         text = {
             Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth()) {
-                    listOf("DD", "MM", "YYYY").forEach { Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp) }
+                Row(Modifier.fillMaxWidth().clickable { changeDate = !changeDate }, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked = changeDate, onCheckedChange = { changeDate = it })
+                    Text("Change date")
                 }
-                androidx.compose.ui.viewinterop.AndroidView(
-                    modifier = Modifier.fillMaxWidth(),
-                    factory = { ctx ->
-                        android.widget.LinearLayout(ctx).apply {
-                            orientation = android.widget.LinearLayout.HORIZONTAL
-                            gravity = android.view.Gravity.CENTER
-                            fun picker(min: Int, max: Int, current: Int, twoDigits: Boolean) = android.widget.NumberPicker(ctx).apply {
-                                minValue = min; maxValue = max; value = current
-                                wrapSelectorWheel = twoDigits
-                                if (twoDigits) setFormatter { "%02d".format(it) }
-                                descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                                if (android.os.Build.VERSION.SDK_INT >= 29) textColor = pickerTextColor
-                            }
-                            val day = picker(1, 31, initial.dayOfMonth, true)
-                            val month = picker(1, 12, initial.monthValue, true)
-                            val year = picker(1970, 2100, initial.year, false)
-                            fun fitDay() { day.maxValue = java.time.YearMonth.of(year.value, month.value).lengthOfMonth() }
-                            fitDay()
-                            day.value = initial.dayOfMonth.coerceAtMost(day.maxValue)
-                            month.setOnValueChangedListener { _, _, _ -> fitDay() }
-                            year.setOnValueChangedListener { _, _, _ -> fitDay() }
-                            pickers[0] = day; pickers[1] = month; pickers[2] = year
-                            listOf(day, month, year).forEach { addView(it, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
-                        }
-                    },
-                )
+                if (changeDate) DateTimeWheels(initial, false, pickers)
+                Row(Modifier.fillMaxWidth().clickable { changeTime = !changeTime }, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked = changeTime, onCheckedChange = { changeTime = it })
+                    Text("Change time")
+                }
+                if (changeTime) DateTimeWheels(initial, true, pickers)
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val d = pickers[0]?.value ?: initial.dayOfMonth
-                val m = pickers[1]?.value ?: initial.monthValue
-                val y = pickers[2]?.value ?: initial.year
-                val date = java.time.LocalDate.of(y, m, d.coerceAtMost(java.time.YearMonth.of(y, m).lengthOfMonth()))
-                onSet(date.atTime(initial.toLocalTime()).atZone(zone).toInstant().toEpochMilli())
+            TextButton(enabled = changeDate || changeTime, onClick = {
+                onApply(
+                    if (changeDate) pickedDate(pickers, initial) else null,
+                    if (changeTime) pickedTime(pickers, initial) else null,
+                )
             }) { Text("SET") }
         },
         dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
@@ -1680,8 +1756,8 @@ private fun RootSwitcher(
     androidx.compose.ui.layout.Layout(
         content = {
             Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.secondary))
-            Box(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onPhotos))
-            Box(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onAlbums))
+            Box(Modifier.clickable(interactionSource = null, indication = null, onClick = onPhotos))
+            Box(Modifier.clickable(interactionSource = null, indication = null, onClick = onAlbums))
             androidx.compose.foundation.text.BasicText(
                 "Photos", style = style, maxLines = 1,
                 color = { androidx.compose.ui.graphics.lerp(textColor, onPill, 1f - progress()) },
@@ -2951,6 +3027,7 @@ private fun ViewerScreen(
     val displayH = if (swapped) item.width else item.height
     val maxZoom = if (item.isHighRes) 10f else 5f
     var showDateDialog by remember(item.id) { mutableStateOf(false) }
+    var showTimeDialog by remember(item.id) { mutableStateOf(false) }
     val miniVisible by remember(item.id) { derivedStateOf { zoomLocal > 2.6f } }
     val gestureScope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
@@ -2959,6 +3036,7 @@ private fun ViewerScreen(
         val viewportWidthPx = with(LocalDensity.current) { viewportWidth.toPx() }
         val viewportHeightPx = with(LocalDensity.current) { viewportHeight.toPx() }
         if (showDateDialog) MetaDateDialog(item.dateTakenMillis, onCancel = { showDateDialog = false }, onSet = { millis -> showDateDialog = false; onSetMetaDate(item, millis) })
+        if (showTimeDialog) MetaDateDialog(item.dateTakenMillis, timeOnly = true, onCancel = { showTimeDialog = false }, onSet = { millis -> showTimeDialog = false; onSetMetaDate(item, millis) })
         val imageAspect = if (displayW > 0 && displayH > 0) displayW.toFloat() / displayH.toFloat() else viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
         val viewportAspect = viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
         val fittedWidthPx = if (imageAspect >= viewportAspect) viewportWidthPx else viewportHeightPx * imageAspect
@@ -3262,8 +3340,11 @@ private fun ViewerScreen(
         ) {
             Column(Modifier.clickable(onClick = onInfo).padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 10.dp)) {
                 InfoRow("Name", item.displayName)
-                Box(Modifier.fillMaxWidth().clickable { showDateDialog = true }) {
-                    InfoRow("Time", DateTimeFormatter.ofPattern("dd/MM/yyyy, HH:mm:ss", Locale.getDefault()).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(item.dateTakenMillis)))
+                val taken = Instant.ofEpochMilli(item.dateTakenMillis).atZone(ZoneId.systemDefault())
+                Row(Modifier.fillMaxWidth().clickable { showDateDialog = true }.padding(vertical = 5.dp)) {
+                    Text("Time", modifier = Modifier.width(70.dp), color = Color.LightGray, fontSize = 14.sp)
+                    Text(DateTimeFormatter.ofPattern("dd/MM/yyyy, ", Locale.getDefault()).format(taken), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault()).format(taken), modifier = Modifier.clickable { showTimeDialog = true }, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
                 InfoRow("Size", "${"%.1f".format(Locale.ROOT, item.sizeBytes / 1048576.0)}MB · ${item.width} × ${item.height}")
                 Text("Parameters", color = Color(0xFFA8A8A8), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
@@ -3418,7 +3499,7 @@ private fun AllPhotosTabs(pager: androidx.compose.foundation.pager.PagerState, d
             )
             Row(Modifier.fillMaxSize()) {
                 listOf("All", "Recent").forEachIndexed { index, label ->
-                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp)).clickable { onPick(index) }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.weight(1f).fillMaxHeight().clickable(interactionSource = null, indication = null) { onPick(index) }, contentAlignment = Alignment.Center) {
                         Text(label, color = textColor, fontSize = 15.sp, fontWeight = if (pager.currentPage == index) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }

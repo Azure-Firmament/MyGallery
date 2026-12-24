@@ -1,10 +1,13 @@
 package com.mygallery.offline.data
 
+import android.content.ClipDescription
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -25,6 +28,10 @@ class ShareProvider : ContentProvider() {
 
         /** Width and height as the picture is seen (EXIF rotation applied), so share sheets don't crop it to a square. */
         fun previewSize(file: File): Pair<Int, Int>? = runCatching {
+            if (MediaTypes.isVideo(file.extension.lowercase(Locale.ROOT))) {
+                val frame = ThumbnailCache.videoFrame(file.path, 512) ?: return null
+                return frame.width to frame.height
+            }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -87,12 +94,43 @@ class ShareProvider : ContentProvider() {
                 OpenableColumns.DISPLAY_NAME, "title" -> uri.lastPathSegment
                 OpenableColumns.SIZE -> file.length()
                 "mime_type" -> getType(uri)
+                "flags" -> if (getType(uri).startsWith("video/")) 1 else 0   // 1: has a thumbnail
                 "width" -> dimensions?.first
                 "height" -> dimensions?.second
                 else -> null
             }
         }
         return MatrixCursor(columns, 1).apply { addRow(row) }
+    }
+
+    override fun getStreamTypes(uri: Uri, mimeTypeFilter: String): Array<String>? {
+        val own = getType(uri)
+        val types = if (own.startsWith("video/")) listOf(own, "image/jpeg") else listOf(own)
+        return types.filter { ClipDescription.compareMimeTypes(it, mimeTypeFilter) }.toTypedArray().takeIf { it.isNotEmpty() }
+    }
+
+    /** Share sheets ask for a picture of a video here; without it they show an empty frame. */
+    override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor? {
+        if (getType(uri).startsWith("video/") && mimeTypeFilter.startsWith("image/")) {
+            val thumb = videoThumb(uri) ?: throw FileNotFoundException(uri.toString())
+            val descriptor = ParcelFileDescriptor.open(thumb, ParcelFileDescriptor.MODE_READ_ONLY)
+            return AssetFileDescriptor(descriptor, 0, thumb.length())
+        }
+        return super.openTypedAssetFile(uri, mimeTypeFilter, opts)
+    }
+
+    @Synchronized
+    private fun videoThumb(uri: Uri): File? {
+        val host = context ?: return null
+        val source = served(uri) ?: return null
+        val folder = File(host.cacheDir, "shared").also { it.mkdirs() }
+        val out = File(folder, "${uri.lastPathSegment}.thumb.jpg")
+        if (out.length() > 0L) return out
+        val frame = ThumbnailCache.videoFrame(source.path, 720) ?: return null
+        return runCatching {
+            out.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            out
+        }.getOrNull()
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {

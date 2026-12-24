@@ -12,8 +12,8 @@ android {
         applicationId = "com.mygallery.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "1.0.38"
+        versionCode = 410300
+        versionName = "1.0.41.03"
     }
 
     signingConfigs {
@@ -59,5 +59,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

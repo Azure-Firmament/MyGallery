@@ -21,6 +21,9 @@ import javax.crypto.spec.GCMParameterSpec
 /** A back-up the app knows about and the album folders each of its folders mirrors. */
 class LinkedBackup(val file: File, val folders: List<List<String>>)
 
+/** A file on the device now, for finding renamed folders. */
+class PresentFile(val path: String, val size: Long, val modified: Long)
+
 /** An original as the gallery sees it now. [takenMillis] is used for new or changed files. */
 class SyncFile(val path: String, val takenMillis: Long)
 
@@ -71,6 +74,33 @@ object BackupSync {
 
     fun linked(context: Context): List<LinkedBackup> = records(context).objects().map { record ->
         LinkedBackup(File(record.getString("file")), record.getJSONArray("folders").objects().map { it.getJSONArray("albumFolders").strings() })
+    }
+
+    /**
+     * Finds folders renamed or moved outside the app: a linked folder that no longer exists is
+     * matched to the folder now holding most of its files, by size and modified time.
+     */
+    fun follow(context: Context, present: List<PresentFile>) {
+        val all = records(context)
+        val byStamp = present.groupBy { it.size to it.modified }
+        var changed = false
+        all.objects().forEach { record ->
+            record.getJSONArray("folders").objects().forEach folder@{ folder ->
+                val dirs = folder.getJSONArray("albumFolders").strings()
+                if (dirs.any { File(it).isDirectory }) return@folder
+                val items = folder.getJSONArray("items").objects()
+                val matches = items.map { item -> byStamp[item.getLong("size") to item.getLong("modified")].orEmpty() }
+                val best = matches.flatMap { found -> found.mapNotNull { File(it.path).parent }.distinct() }
+                    .groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return@folder
+                if (best.value * 2 < items.size) return@folder
+                items.forEachIndexed { index, item ->
+                    matches[index].firstOrNull { File(it.path).parent == best.key }?.let { item.put("path", it.path) }
+                }
+                folder.put("albumFolders", JSONArray(listOf(best.key)))
+                changed = true
+            }
+        }
+        if (changed) write(context, all)
     }
 
     /** Keeps the links right when an album is renamed in the gallery. */

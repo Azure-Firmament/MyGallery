@@ -316,8 +316,9 @@ class GalleryRepository(private val context: Context) {
         if (photo.isTrashed) throw IllegalArgumentException("Restore a photo before renaming it.")
         if (!source.isFile) throw IOException("Photo no longer exists: ${photo.path}")
         val destination = File(source.parentFile, baseName + source.extensionWithDot())
+        if (destination.name == source.name) return@withContext photo
         ensureNameAvailable(destination, source)
-        if (!source.renameTo(destination)) throw IOException("Could not rename ${source.path}")
+        if (!renameExactly(source, destination)) throw IOException("Could not rename ${source.path}")
         updateMedia(source.absolutePath, destination)
         touchDirectory(destination.parentFile)
         photo.copy(
@@ -373,11 +374,12 @@ class GalleryRepository(private val context: Context) {
         val source = File(albumPath)
         if (!source.isDirectory) throw IOException("Album folder no longer exists: $albumPath")
         val destination = File(source.parentFile ?: throw IOException("Cannot rename a storage root"), name)
+        if (destination.name == source.name) return@withContext source.absolutePath
         ensureNameAvailable(destination, source)
         val oldImagePaths = source.walkTopDown()
             .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in PHOTO_EXTENSIONS }
             .map { it.absolutePath }.toList()
-        if (!source.renameTo(destination)) throw IOException("Could not rename album: $albumPath")
+        if (!renameExactly(source, destination)) throw IOException("Could not rename album: $albumPath")
         oldImagePaths.forEach(::removeFromMediaStore)
         updateMediaTree(destination)
         destination.absolutePath
@@ -619,13 +621,22 @@ class GalleryRepository(private val context: Context) {
         }
     }
 
-    @Suppress("DEPRECATION")
+    /**
+     * Drops a stale index entry by asking for a re-scan of the old path. Never use a MediaStore
+     * delete here: it deletes the file too if something still answers at that path.
+     */
     private fun removeFromMediaStore(path: String) {
-        resolver.delete(
-            MediaStore.Files.getContentUri("external"),
-            "${MediaStore.MediaColumns.DATA}=?",
-            arrayOf(path),
-        )
+        MediaScannerConnection.scanFile(appContext, arrayOf(path), null, null)
+    }
+
+    /** A change of capitals only goes through a temporary name, as storage ignores case. */
+    private fun renameExactly(source: File, destination: File): Boolean {
+        if (!source.name.equals(destination.name, ignoreCase = true)) return source.renameTo(destination)
+        val temporary = File(source.parentFile, ".rename-${UUID.randomUUID()}")
+        if (!source.renameTo(temporary)) return false
+        if (temporary.renameTo(destination)) return true
+        temporary.renameTo(source)
+        return false
     }
 
     private fun moveFile(source: File, target: File) {

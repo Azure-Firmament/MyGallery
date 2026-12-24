@@ -47,7 +47,7 @@ class RestoreResult(val takenDates: Map<String, Long>, val count: Int)
 object BackupArchive {
     const val EXTENSION = ".mzs"
     private const val MANIFEST = "manifest.json"
-    private const val KEY_ALIAS = "mygallery_backup"
+    internal const val KEY_ALIAS = "mygallery_backup"
 
     /** Null when the name can be used for a file or a folder. */
     fun nameProblem(name: String): String? {
@@ -233,7 +233,7 @@ object BackupArchive {
         }.getOrDefault(false)
     }
 
-    private fun parameters(name: String, size: Long, modified: Long) = ZipParameters().apply {
+    internal fun parameters(name: String, size: Long, modified: Long) = ZipParameters().apply {
         fileNameInZip = name
         entrySize = size
         lastModifiedFileTime = modified

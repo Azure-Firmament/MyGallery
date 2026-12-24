@@ -95,6 +95,12 @@ import com.mygallery.offline.data.MediaImport
 import com.mygallery.offline.data.BackupArchive
 import com.mygallery.offline.data.BackupFolder
 import com.mygallery.offline.data.BackupItem
+import com.mygallery.offline.data.BackupSync
+import com.mygallery.offline.data.BinFile
+import com.mygallery.offline.data.LinkedBackup
+import com.mygallery.offline.data.SyncFile
+import com.mygallery.offline.ui.SyncFlow
+import com.mygallery.offline.ui.SyncInput
 import com.mygallery.offline.ui.BackupColors
 import com.mygallery.offline.ui.BackupDraft
 import com.mygallery.offline.ui.BackupProgress
@@ -461,6 +467,7 @@ private fun GalleryApp() {
     var backupProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var backupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var restoring by remember { mutableStateOf(false) }
+    var syncTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     var moveSources by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var moveReturnPage by remember { mutableStateOf(Page.PHOTOS) }
     var moveFromViewer by remember { mutableStateOf(false) }
@@ -1243,6 +1250,14 @@ private fun GalleryApp() {
                                 shortcutDraft = ShortcutDraft(entry, entry.name.take(25), entry.photos.firstOrNull())
                                 sheet = null
                             })
+                            val selectedFolders = selectedAlbumEntries.flatMap { it.folders }.toSet()
+                            val linkedBackups = remember(selectedFolders) {
+                                BackupSync.linked(context).filter { backup -> backup.folders.any { dirs -> dirs.any { it in selectedFolders } } }
+                            }
+                            if (linkedBackups.isNotEmpty()) SheetRow("Sync back-up now", onClick = {
+                                syncTargets = linkedBackups
+                                sheet = null
+                            })
                             SheetRow("Back-up as zip", onClick = {
                                 val chosen = selectedAlbumEntries.filter { it.photos.isNotEmpty() }
                                 if (chosen.isEmpty()) showToast("Nothing to back up")
@@ -1366,7 +1381,7 @@ private fun GalleryApp() {
                                 val selected = selectedAlbumEntries.singleOrNull()
                                 if (selected == null) return@launch
                                 runCatching { repository.renameAlbum(selected.path, textInput) }
-                                    .onSuccess { clearSelection(); doRefresh(); showToast("Renamed") }
+                                    .onSuccess { renamed -> runCatching { BackupSync.folderRenamed(context, selected.path, renamed) }; clearSelection(); doRefresh(); showToast("Renamed") }
                                     .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
                             }
                             "new_album" -> scope.launch {
@@ -1499,6 +1514,21 @@ private fun GalleryApp() {
             }
         }
         backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
+        SyncFlow(syncTargets, backupColors, input = { backup ->
+            // a merged core album also takes in folders of the same name that appeared later
+            val dirs = backup.folders.map { recorded ->
+                val core = recorded.firstNotNullOfOrNull { coreAlbumName(it) }
+                if (recorded.size < 2 || core == null) recorded
+                else (recorded + photos.map { it.albumPath }.filter { coreAlbumName(it) == core }).distinct()
+            }
+            val files = dirs.map { folder ->
+                val wanted = folder.toSet()
+                photos.filter { !it.isTrashed && it.albumPath in wanted }
+                    .map { SyncFile(it.path, metaOverrides[it.path] ?: it.metaDateMillis.takeIf { date -> date > 0L } ?: it.modifiedAtMillis) }
+            }
+            val bin = repository.scanBin().mapNotNull { item -> item.originalPath?.let { BinFile(it, item.path) } }
+            SyncInput(dirs, files, bin, metaOverrides)
+        }, toast = ::showToast, onClose = { syncTargets = emptyList(); clearSelection() })
         RestoreFlow(restoring, backupColors, ::showToast, onClose = { restoring = false }) { result ->
             restoring = false
             metaOverrides = metaOverrides + result.takenDates

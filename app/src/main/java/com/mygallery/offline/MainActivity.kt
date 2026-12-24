@@ -100,6 +100,8 @@ import com.mygallery.offline.ui.BackupDraft
 import com.mygallery.offline.ui.BackupProgress
 import com.mygallery.offline.ui.BackupSetupScreen
 import com.mygallery.offline.ui.FolderPicker
+import com.mygallery.offline.ui.RestoreFlow
+import com.mygallery.offline.ui.SlideUp
 import kotlinx.coroutines.ensureActive
 import com.mygallery.offline.data.ShareProvider
 import com.mygallery.offline.data.ShareMoreProvider
@@ -458,6 +460,7 @@ private fun GalleryApp() {
     var backupAlbums by remember { mutableStateOf<List<AlbumEntry>>(emptyList()) }
     var backupProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var backupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var restoring by remember { mutableStateOf(false) }
     var moveSources by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var moveReturnPage by remember { mutableStateOf(Page.PHOTOS) }
     var moveFromViewer by remember { mutableStateOf(false) }
@@ -1042,7 +1045,7 @@ private fun GalleryApp() {
                         onPhotos = { if (page == Page.PHOTOS) scope.launch { photoGridState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(0, animationSpec = tween(450)) } },
                         onAlbums = { if (page == Page.ALBUMS) scope.launch { albumListState.animateScrollToItem(0) } else scope.launch { rootPagerState.animateScrollToPage(1, animationSpec = tween(450)) } },
                         onGrid = { if (page == Page.PHOTOS) startSelect() else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { openSettings() },
-                        onAdd = { textInput = "New album"; dialog = "new_album" },
+                        onAdd = { dialog = "add_album" },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
                     ) }
                     if (selectionMode) SelectionTopBar(
@@ -1431,6 +1434,12 @@ private fun GalleryApp() {
                     }
                     }
                 }
+                "add_album" -> com.mygallery.offline.ui.AddAlbumChoice(
+                    BackupColors(bg, surfaceColor, textColor, muted, accent, line),
+                    onNew = { textInput = "New album"; dialog = "new_album" },
+                    onRestore = { dialog = null; restoring = true },
+                    onCancel = { dialog = null },
+                )
                 "delete_albums" -> AlertDialog(
                     onDismissRequest = { dialog = null },
                     title = { Text("Delete ${selectedAlbums.size} album${if (selectedAlbums.size == 1) "" else "s"}?") },
@@ -1452,33 +1461,49 @@ private fun GalleryApp() {
                 )
             }
         }
-        backupDraft?.let { draft ->
-            val colors = BackupColors(bg, surfaceColor, textColor, muted, accent, line)
-            val count = backupAlbums.sumOf { it.photos.size }
-            val progress = backupProgress
-            val close = { backupDraft = null; backupAlbums = emptyList() }
-            if (progress != null) BackupProgress(progress.first, progress.second, colors) { backupJob?.cancel() }
-            else if (!draft.picking) BackupSetupScreen(draft, count, colors, close)
-            else FolderPicker("Back-up", "BACK UP HERE", count, colors, onBack = { draft.picking = false }, onClose = close) { directory ->
-                val folders = backupAlbums.mapIndexed { index, entry ->
-                    BackupFolder(draft.folderNames[index], entry.id, entry.folders, entry.photos.map { p ->
-                        BackupItem(p.path, metaOverrides[p.path] ?: p.metaDateMillis.takeIf { it > 0L } ?: p.modifiedAtMillis)
-                    })
-                }
-                backupProgress = 0 to count
-                backupJob = scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            BackupArchive.create(context, directory, draft.fileName, draft.password, folders, { ensureActive() }) { done, total -> backupProgress = done to total }
+        val backupColors = BackupColors(bg, surfaceColor, textColor, muted, accent, line)
+        // the last draft is kept so the folder picker can still be drawn while it slides away
+        var shownDraft by remember { mutableStateOf<BackupDraft?>(null) }
+        backupDraft?.let { shownDraft = it }
+        val backupCount = backupAlbums.sumOf { it.photos.size }
+        val closeBackup: () -> Unit = { backupDraft = null }
+        backupDraft?.let { draft -> BackupSetupScreen(draft, backupCount, backupColors, closeBackup) }
+        SlideUp(visible = backupDraft?.picking == true) {
+            shownDraft?.let { draft ->
+                FolderPicker(
+                    "Back-up", "BACK UP HERE", backupCount, backupColors,
+                    onBack = { draft.picking = false }, onClose = closeBackup,
+                    onConfirm = { directory ->
+                        if (backupProgress == null && backupDraft != null) {
+                            val folders = backupAlbums.mapIndexed { index, entry ->
+                                BackupFolder(draft.folderNames[index], entry.id, entry.folders, entry.photos.map { p ->
+                                    BackupItem(p.path, metaOverrides[p.path] ?: p.metaDateMillis.takeIf { it > 0L } ?: p.modifiedAtMillis)
+                                })
+                            }
+                            backupProgress = 0 to backupCount
+                            backupJob = scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        BackupArchive.create(context, directory, draft.fileName, draft.password, folders, { ensureActive() }) { done, total -> backupProgress = done to total }
+                                    }
+                                    closeBackup()
+                                    clearSelection()
+                                    showToast("Back-up saved")
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (failure: Exception) { showToast(failure.message ?: "Back-up failed") }
+                                finally { backupProgress = null }
+                            }
                         }
-                        close()
-                        clearSelection()
-                        showToast("Back-up saved")
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { showToast(failure.message ?: "Back-up failed") }
-                    finally { backupProgress = null }
-                }
+                    },
+                )
             }
+        }
+        backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
+        RestoreFlow(restoring, backupColors, ::showToast, onClose = { restoring = false }) { result ->
+            restoring = false
+            metaOverrides = metaOverrides + result.takenDates
+            doRefresh()
+            showToast("Restored ${result.count}")
         }
         if (animationJobs.isNotEmpty()) animationFirstFrame?.let { DeleteAnimationHost(animationJobs, it, targetPulse) }
         if (dropGlow > 0) Box(Modifier.fillMaxSize().background(Color(0xFF2962FF).copy(alpha = if (dropGlow == 2) .56f else .32f)))

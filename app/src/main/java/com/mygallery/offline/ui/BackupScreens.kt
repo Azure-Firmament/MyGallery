@@ -6,6 +6,12 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -177,7 +183,22 @@ private fun Modifier.underline(color: Color) = drawBehind {
     drawLine(color, Offset(0f, size.height), Offset(size.width, size.height), 1f)
 }
 
-/** Copy of My Video Player's destination picker. */
+// the same motion as My Video Player's sliding window: Android's accelerate-decelerate over the medium time
+private val SlideEasing = Easing { t -> (kotlin.math.cos((t + 1f) * Math.PI).toFloat() / 2f) + 0.5f }
+
+@Composable
+fun SlideUp(visible: Boolean, content: @Composable () -> Unit) {
+    val duration = LocalContext.current.resources.getInteger(android.R.integer.config_mediumAnimTime)
+    val state = remember { MutableTransitionState(false) }
+    state.targetState = visible
+    AnimatedVisibility(
+        visibleState = state,
+        enter = slideInVertically(tween(duration, easing = SlideEasing)) { it },
+        exit = slideOutVertically(tween(duration, easing = SlideEasing)) { it },
+    ) { content() }
+}
+
+/** Copy of My Video Player's destination picker. With [pickFile] it chooses a back-up file instead. */
 @Composable
 fun FolderPicker(
     title: String,
@@ -186,13 +207,14 @@ fun FolderPicker(
     colors: BackupColors,
     onBack: () -> Unit,
     onClose: () -> Unit,
-    onConfirm: (File) -> Unit,
+    onConfirm: (File) -> Unit = {},
+    pickFile: ((File) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var stack by remember { mutableStateOf<List<Pair<String, File>>>(emptyList()) }
     val current = stack.lastOrNull()?.second
     var drives by remember { mutableStateOf<List<Volume>?>(null) }
-    var listing by remember { mutableStateOf<Pair<File, List<Folder>?>?>(null) }
+    var listing by remember { mutableStateOf<Pair<File, Pair<List<Folder>, List<File>>?>?>(null) }
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var createError by remember { mutableStateOf<String?>(null) }
@@ -200,7 +222,13 @@ fun FolderPicker(
     LaunchedEffect(current) {
         val dir = current ?: return@LaunchedEffect
         listing = dir to withContext(Dispatchers.IO) {
-            subfolders(dir)?.sortedBy { it.name.lowercase(Locale.ROOT) }?.map { Folder(it, subfolders(it)?.size ?: 0) }
+            subfolders(dir)?.let { found ->
+                val folders = found.sortedBy { it.name.lowercase(Locale.ROOT) }.map { Folder(it, subfolders(it)?.size ?: 0) }
+                val files = if (pickFile == null) emptyList() else dir.listFiles().orEmpty()
+                    .filter { it.isFile && !it.name.startsWith(".") && it.name.endsWith(BackupArchive.EXTENSION, true) }
+                    .sortedBy { it.name.lowercase(Locale.ROOT) }
+                folders to files
+            }
         }
     }
     val back: () -> Unit = { if (stack.isEmpty()) onBack() else { stack = stack.dropLast(1) } }
@@ -210,7 +238,7 @@ fun FolderPicker(
             Header(title, colors, back, onClose)
             Row(Modifier.fillMaxWidth().height(30.dp).background(colors.line).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Image, null, tint = colors.muted, modifier = Modifier.size(18.dp))
-                Text("$itemCount ${if (itemCount == 1) "item" else "items"} selected", color = colors.text, fontSize = 15.sp, modifier = Modifier.padding(start = 9.dp))
+                Text(if (pickFile != null) "Choose a ${BackupArchive.EXTENSION} file" else "$itemCount ${if (itemCount == 1) "item" else "items"} selected", color = colors.text, fontSize = 15.sp, modifier = Modifier.padding(start = 9.dp))
             }
             val crumbs = rememberScrollState()
             LaunchedEffect(stack.size, crumbs.maxValue) { crumbs.scrollTo(crumbs.maxValue) }
@@ -243,9 +271,9 @@ fun FolderPicker(
                         }
                     }
                     shown == null -> CircularProgressIndicator(color = colors.accent, modifier = Modifier.align(Alignment.Center))
-                    shown.second.isNullOrEmpty() -> Text(if (shown.second == null) "Can’t open this folder" else "No folders", color = colors.muted, fontSize = 15.sp, modifier = Modifier.align(Alignment.Center))
+                    shown.second?.let { it.first.isEmpty() && it.second.isEmpty() } != false -> Text(if (shown.second == null) "Can’t open this folder" else if (pickFile != null) "No folders or back-ups" else "No folders", color = colors.muted, fontSize = 15.sp, modifier = Modifier.align(Alignment.Center))
                     else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp)) {
-                        items(shown.second.orEmpty(), key = { it.dir.path }) { folder ->
+                        items(shown.second?.first.orEmpty(), key = { it.dir.path }) { folder ->
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 64.dp).underline(colors.line)
                                     .clickable { stack = stack + (folder.dir.name to folder.dir) },
@@ -259,11 +287,20 @@ fun FolderPicker(
                                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.muted)
                             }
                         }
+                        items(shown.second?.second.orEmpty(), key = { it.path }) { file ->
+                            Column(
+                                Modifier.fillMaxWidth().heightIn(min = 64.dp).underline(colors.line).clickable { pickFile?.invoke(file) },
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(file.name, color = colors.text, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(String.format(Locale.ROOT, "%.1f MB", file.length() / 1_000_000.0), color = colors.muted, fontSize = 15.sp)
+                            }
+                        }
                     }
                 }
             }
             createError?.let { Text(it, color = Color(0xFFFF6B60), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp)) }
-            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            if (pickFile == null) Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 val enabled = current != null
                 val tint = if (enabled) colors.text else colors.text.copy(alpha = 0.4f)
                 Column(Modifier.width(72.dp).clickable(enabled = enabled) { newName = ""; createError = null; creating = true }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -296,13 +333,13 @@ fun FolderPicker(
 }
 
 @Composable
-fun BackupProgress(done: Int, total: Int, colors: BackupColors, onCancel: () -> Unit) {
+fun BackupProgress(done: Int, total: Int, colors: BackupColors, verb: String = "Backing up", onCancel: () -> Unit) {
     BackHandler { }
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
     Column(Modifier.screen(colors), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator(color = colors.accent)
-        Text("Backing up $done of $total", color = colors.text, fontSize = 16.sp, modifier = Modifier.padding(vertical = 16.dp))
+        Text("$verb $done of $total", color = colors.text, fontSize = 16.sp, modifier = Modifier.padding(vertical = 16.dp))
         TextButton(onClick = onCancel) { Text("Cancel", color = colors.accent) }
     }
 }

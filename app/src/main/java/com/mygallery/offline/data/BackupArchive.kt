@@ -1,11 +1,14 @@
 package com.mygallery.offline.data
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.os.StatFs
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Base64
+import net.lingala.zip4j.ZipFile
+import net.lingala.zip4j.exception.ZipException
 import net.lingala.zip4j.io.outputstream.ZipOutputStream
 import net.lingala.zip4j.model.ZipParameters
 import net.lingala.zip4j.model.enums.AesKeyStrength
@@ -17,6 +20,8 @@ import java.io.File
 import java.io.IOException
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -27,6 +32,13 @@ class BackupItem(val path: String, val takenMillis: Long)
 
 /** One folder inside the archive, the album it mirrors and that album's items. */
 class BackupFolder(val name: String, val albumId: String, val albumFolders: List<String>, val items: List<BackupItem>)
+
+class BackupEntry(val entry: String, val folder: String, val modified: Long, val taken: Long)
+
+/** What an opened archive holds. */
+class BackupContents(val folders: List<String>, val items: List<BackupEntry>)
+
+class RestoreResult(val takenDates: Map<String, Long>, val count: Int)
 
 /**
  * Writes an AES-256, uncompressed zip (.mzs) and remembers which original went into which entry.
@@ -118,6 +130,107 @@ object BackupArchive {
         }
         remember(context, target, password, records)
         return target
+    }
+
+    /** Reads the manifest. Throws with a message fit to show, including for a wrong password. */
+    fun open(file: File, password: String): BackupContents = try {
+        ZipFile(file, password.toCharArray()).use { zip ->
+            val header = zip.getFileHeader(MANIFEST) ?: throw IOException("This isn't a MyGallery back-up")
+            val json = JSONObject(zip.getInputStream(header).use { String(it.readBytes()) })
+            val names = json.getJSONArray("folders")
+            val folders = List(names.length()) { names.getString(it) }
+            val array = json.getJSONArray("items")
+            val items = List(array.length()) {
+                val item = array.getJSONObject(it)
+                BackupEntry(item.getString("entry"), item.getString("folder"), item.getLong("modified"), item.getLong("taken"))
+            }
+            // never let a doctored archive write outside the chosen folder
+            val safe = folders.all { nameProblem(it) == null } && items.all { item ->
+                item.folder in folders && item.entry.startsWith(item.folder + "/") &&
+                    nameProblem(item.entry.removePrefix(item.folder + "/")) == null
+            }
+            if (!safe) throw IOException("This back-up is damaged")
+            BackupContents(folders, items)
+        }
+    } catch (failure: ZipException) {
+        throw IOException(if (failure.type == ZipException.Type.WRONG_PASSWORD) "Wrong password" else "Couldn't read this file")
+    }
+
+    /** Extracts into new folders under [parent] and links them to [file]. Nothing is left behind on failure. */
+    fun restore(
+        context: Context,
+        file: File,
+        password: String,
+        contents: BackupContents,
+        names: List<String>,
+        parent: File,
+        checkCancelled: () -> Unit,
+        onProgress: (Int, Int) -> Unit,
+    ): RestoreResult {
+        val targets = contents.folders.indices.associate { contents.folders[it] to File(parent, names[it].trim()) }
+        targets.values.firstOrNull { it.exists() }?.let { throw IOException("“${it.name}” already exists here") }
+        val created = ArrayList<File>()
+        val restored = ArrayList<Pair<BackupEntry, File>>()
+        var complete = false
+        try {
+            ZipFile(file, password.toCharArray()).use { zip ->
+                val headers = contents.items.map { zip.getFileHeader(it.entry) ?: throw IOException("This back-up is damaged") }
+                if (StatFs(parent.path).availableBytes < headers.sumOf { it.uncompressedSize } + 1_048_576L) throw IOException("Not enough free space")
+                targets.values.forEach { if (it.mkdir()) created.add(it) else throw IOException("Couldn't create “${it.name}”") }
+                val buffer = ByteArray(1 shl 16)
+                contents.items.forEachIndexed { index, item ->
+                    checkCancelled()
+                    val output = File(targets.getValue(item.folder), item.entry.substringAfterLast('/'))
+                    zip.getInputStream(headers[index]).use { input ->
+                        output.outputStream().use { out ->
+                            while (true) {
+                                checkCancelled()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                    output.setLastModified(item.modified)
+                    restored.add(item to output)
+                    onProgress(index + 1, contents.items.size)
+                }
+            }
+            complete = true
+        } finally {
+            if (!complete) created.forEach { it.deleteRecursively() }
+        }
+        val dates = restored.filter { (item, output) -> item.taken != item.modified && !holdsDate(output, item.taken) }
+            .associate { (item, output) -> output.absolutePath to item.taken }
+        if (dates.isNotEmpty()) MetaDateStore.setAll(context, dates)
+        val records = JSONArray()
+        contents.folders.forEach { folder ->
+            val target = targets.getValue(folder)
+            val entries = JSONArray()
+            restored.filter { it.first.folder == folder }.forEach { (item, output) ->
+                entries.put(
+                    JSONObject().put("path", output.absolutePath).put("entry", item.entry).put("size", output.length())
+                        .put("modified", output.lastModified()).put("taken", item.taken),
+                )
+            }
+            records.put(
+                JSONObject().put("name", folder).put("albumId", target.absolutePath)
+                    .put("albumFolders", JSONArray(listOf(target.absolutePath))).put("items", entries),
+            )
+        }
+        remember(context, file, password, records)
+        MediaScannerConnection.scanFile(context, restored.map { it.second.absolutePath }.toTypedArray(), null, null)
+        return RestoreResult(dates, restored.size)
+    }
+
+    /** True when a JPEG already carries this taken date, so it needn't be rewritten. */
+    private fun holdsDate(file: File, millis: Long): Boolean {
+        if (file.extension.lowercase(Locale.ROOT) !in setOf("jpg", "jpeg")) return false
+        val wanted = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(millis))
+        return runCatching {
+            androidx.exifinterface.media.ExifInterface(file.path)
+                .getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL) == wanted
+        }.getOrDefault(false)
     }
 
     private fun parameters(name: String, size: Long, modified: Long) = ZipParameters().apply {

@@ -1,0 +1,169 @@
+package com.mygallery.offline.data
+
+import android.content.Context
+import android.os.StatFs
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.util.Base64
+import net.lingala.zip4j.io.outputstream.ZipOutputStream
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.AesKeyStrength
+import net.lingala.zip4j.model.enums.CompressionMethod
+import net.lingala.zip4j.model.enums.EncryptionMethod
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+/** One original and the date it was taken, as the gallery knows it. */
+class BackupItem(val path: String, val takenMillis: Long)
+
+/** One folder inside the archive, the album it mirrors and that album's items. */
+class BackupFolder(val name: String, val albumId: String, val albumFolders: List<String>, val items: List<BackupItem>)
+
+/**
+ * Writes an AES-256, uncompressed zip (.mzs) and remembers which original went into which entry.
+ * manifest.json: {"format":1,"folders":[names],"items":[{"entry","folder","modified","taken"}]}
+ */
+object BackupArchive {
+    const val EXTENSION = ".mzs"
+    private const val MANIFEST = "manifest.json"
+    private const val KEY_ALIAS = "mygallery_backup"
+
+    /** Null when the name can be used for a file or a folder. */
+    fun nameProblem(name: String): String? {
+        val value = name.trim()
+        return when {
+            value.isEmpty() -> "Enter a name"
+            value.startsWith(".") -> "A name can't start with a dot"
+            value.any { it in "/\\:*?\"<>|" || it.code < 32 } -> "A name can't contain / \\ : * ? \" < > |"
+            value.equals(MANIFEST, true) -> "That name is reserved"
+            value.toByteArray().size > 200 -> "That name is too long"
+            else -> null
+        }
+    }
+
+    /** Creates the archive in [directory]. An unfinished file is removed on failure or cancel. */
+    fun create(
+        context: Context,
+        directory: File,
+        fileName: String,
+        password: String,
+        folders: List<BackupFolder>,
+        checkCancelled: () -> Unit,
+        onProgress: (Int, Int) -> Unit,
+    ): File {
+        val target = File(directory, fileName.trim() + EXTENSION)
+        if (target.exists()) throw IOException("A file with this name already exists here")
+        val total = folders.sumOf { it.items.size }
+        val bytes = folders.sumOf { folder -> folder.items.sumOf { File(it.path).length() } }
+        if (StatFs(directory.path).availableBytes < bytes + 1_048_576L) throw IOException("Not enough free space")
+        val partial = File.createTempFile(".backup", ".part", directory)
+        val random = SecureRandom()
+        val used = HashSet<String>()
+        val manifest = JSONArray()
+        val records = JSONArray()
+        var done = 0
+        try {
+            ZipOutputStream(partial.outputStream().buffered(), password.toCharArray()).use { zip ->
+                val buffer = ByteArray(1 shl 16)
+                folders.forEach { folder ->
+                    val entries = JSONArray()
+                    folder.items.forEach { item ->
+                        checkCancelled()
+                        val source = File(item.path)
+                        val size = source.length()
+                        val modified = source.lastModified()
+                        val extension = source.extension.lowercase(Locale.ROOT)
+                        var token: String
+                        do { token = (1..16).joinToString("") { random.nextInt(10).toString() } } while (!used.add(token))
+                        val entry = folder.name.trim() + "/" + token + if (extension.isEmpty()) "" else ".$extension"
+                        zip.putNextEntry(parameters(entry, size, modified))
+                        source.inputStream().use { input ->
+                            while (true) {
+                                checkCancelled()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                zip.write(buffer, 0, read)
+                            }
+                        }
+                        zip.closeEntry()
+                        manifest.put(JSONObject().put("entry", entry).put("folder", folder.name.trim()).put("modified", modified).put("taken", item.takenMillis))
+                        entries.put(JSONObject().put("path", item.path).put("entry", entry).put("size", size).put("modified", modified).put("taken", item.takenMillis))
+                        onProgress(++done, total)
+                    }
+                    records.put(
+                        JSONObject().put("name", folder.name.trim()).put("albumId", folder.albumId)
+                            .put("albumFolders", JSONArray(folder.albumFolders)).put("items", entries),
+                    )
+                }
+                val json = JSONObject().put("format", 1)
+                    .put("folders", JSONArray(folders.map { it.name.trim() }))
+                    .put("items", manifest).toString().toByteArray()
+                zip.putNextEntry(parameters(MANIFEST, json.size.toLong(), System.currentTimeMillis()))
+                zip.write(json)
+                zip.closeEntry()
+            }
+            checkCancelled()
+            if (target.exists() || !partial.renameTo(target)) throw IOException("Could not save the back-up file")
+        } finally {
+            partial.delete()
+        }
+        remember(context, target, password, records)
+        return target
+    }
+
+    private fun parameters(name: String, size: Long, modified: Long) = ZipParameters().apply {
+        fileNameInZip = name
+        entrySize = size
+        lastModifiedFileTime = modified
+        compressionMethod = CompressionMethod.STORE
+        isEncryptFiles = true
+        encryptionMethod = EncryptionMethod.AES
+        aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+    }
+
+    /** The app's own list of back-ups, used later for restore and sync. */
+    private fun remember(context: Context, file: File, password: String, folders: JSONArray) {
+        val store = AtomicFile(File(context.filesDir, "backups.json"))
+        val old = if (store.baseFile.exists()) runCatching { JSONArray(String(store.readFully())) }.getOrNull() else null
+        val all = JSONArray()
+        if (old != null) for (i in 0 until old.length()) {
+            val record = old.getJSONObject(i)
+            if (record.optString("file") != file.absolutePath) all.put(record)
+        }
+        all.put(JSONObject().put("file", file.absolutePath).put("password", seal(password)).put("folders", folders))
+        val stream = store.startWrite()
+        try {
+            stream.write(all.toString().toByteArray())
+            store.finishWrite(stream)
+        } catch (failure: IOException) {
+            store.failWrite(stream)
+            throw failure
+        }
+    }
+
+    /** The password, encrypted with a key that never leaves the Android Keystore. */
+    private fun seal(password: String): String {
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val key = keys.getKey(KEY_ALIAS, null) as? SecretKey ?: KeyGenerator
+            .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(
+                    KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build(),
+                )
+                generateKey()
+            }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(password.toByteArray()), Base64.NO_WRAP)
+    }
+}

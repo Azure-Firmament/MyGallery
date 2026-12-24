@@ -31,9 +31,12 @@ object MetaDateStore {
     }
 
     @Synchronized
-    fun set(context: Context, path: String, millis: Long) {
+    fun set(context: Context, path: String, millis: Long) = setAll(context, mapOf(path to millis))
+
+    @Synchronized
+    fun setAll(context: Context, changes: Map<String, Long>) {
         val map = map(context)
-        map[path] = millis
+        map.putAll(changes)
         try {
             val json = JSONObject()
             map.forEach { (k, v) -> json.put(k, v) }
@@ -43,7 +46,7 @@ object MetaDateStore {
             tmp.renameTo(File(dir, FILE))
         } catch (_: Exception) {
         }
-        writeExif(path, millis)
+        changes.forEach { (path, millis) -> writeExif(path, millis) }
     }
 
     private fun writeExif(path: String, millis: Long) {

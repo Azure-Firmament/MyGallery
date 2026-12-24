@@ -27,6 +27,30 @@ object ThumbnailCache {
         return if (thumb.length() > 0L) thumb else File(item.path)
     }
 
+    /** An upright frame of a video, no longer than maxSide on its long edge. */
+    fun videoFrame(path: String, maxSide: Int): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(-1L) ?: return null
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val codedWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val codedHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val matrix = Matrix()
+            if ((rotation == 90 || rotation == 270) && codedWidth != codedHeight && frame.width == codedWidth && frame.height == codedHeight) {
+                matrix.postRotate(rotation.toFloat())
+            }
+            val scale = maxSide.toFloat() / maxOf(frame.width, frame.height)
+            if (scale < 1f) matrix.postScale(scale, scale)
+            Bitmap.createBitmap(frame, 0, 0, frame.width, frame.height, matrix, true)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            retriever.release()
+        }
+    }
+
     fun generate(context: Context, item: PhotoItem): Boolean {
         try {
             if (MediaTypes.isAnimated(item.extension)) return false

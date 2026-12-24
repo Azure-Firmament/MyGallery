@@ -12,8 +12,8 @@ android {
         applicationId = "com.mygallery.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 410500
-        versionName = "1.0.41.05"
+        versionCode = 410501
+        versionName = "1.0.41.05.01"
     }
 
     signingConfigs {

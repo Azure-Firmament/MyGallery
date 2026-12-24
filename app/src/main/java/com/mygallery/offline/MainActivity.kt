@@ -98,6 +98,7 @@ import com.mygallery.offline.data.BackupItem
 import com.mygallery.offline.data.BackupSync
 import com.mygallery.offline.data.BinFile
 import com.mygallery.offline.data.LinkedBackup
+import com.mygallery.offline.data.PresentFile
 import com.mygallery.offline.data.SyncFile
 import com.mygallery.offline.ui.SyncFlow
 import com.mygallery.offline.ui.SyncInput
@@ -1251,8 +1252,12 @@ private fun GalleryApp() {
                                 sheet = null
                             })
                             val selectedFolders = selectedAlbumEntries.flatMap { it.folders }.toSet()
-                            val linkedBackups = remember(selectedFolders) {
-                                BackupSync.linked(context).filter { backup -> backup.folders.any { dirs -> dirs.any { it in selectedFolders } } }
+                            var linkedBackups by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
+                            LaunchedEffect(selectedFolders, photos) {
+                                linkedBackups = withContext(Dispatchers.IO) {
+                                    runCatching { BackupSync.follow(context, photos.filter { !it.isTrashed }.map { PresentFile(it.path, it.sizeBytes, it.modifiedAtMillis) }) }
+                                    BackupSync.linked(context).filter { backup -> backup.folders.any { dirs -> dirs.any { it in selectedFolders } } }
+                                }
                             }
                             if (linkedBackups.isNotEmpty()) SheetRow("Sync back-up now", onClick = {
                                 syncTargets = linkedBackups

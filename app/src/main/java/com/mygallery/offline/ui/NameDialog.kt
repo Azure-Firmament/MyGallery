@@ -1,6 +1,7 @@
 package com.mygallery.offline.ui
 
-import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,7 +26,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -33,9 +33,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 
 /** New album and rename: a bottom card that rides above the keyboard. */
 @Composable
@@ -49,21 +46,22 @@ fun NameDialog(
     onCancel: () -> Unit,
     onOk: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect { window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) }
-        val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // Drawn in the app's own window: a separate Dialog window sat too low and never saw the keyboard.
+    BackHandler(onBack = onCancel)
+        val density = LocalDensity.current
+        val keyboard = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+        val software = LocalSoftwareKeyboardController.current
         val focus = remember { FocusRequester() }
         var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
-        LaunchedEffect(Unit) { focus.requestFocus() }
+        LaunchedEffect(Unit) { focus.requestFocus(); software?.show() }
         fun submit() { if (field.text.isNotBlank()) onOk() }
         Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            Modifier.fillMaxSize().background(Color(0x80000000))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onCancel),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Box(
-                Modifier.padding(start = 32.2.dp, end = 32.2.dp, bottom = if (keyboardOpen) 12.dp else 30.dp)
+                Modifier.padding(start = 32.2.dp, end = 32.2.dp, bottom = maxOf(51.4.dp, keyboard + 12.dp))
                     .widthIn(max = 347.5.dp).fillMaxWidth().height(333.dp)
                     .clip(RoundedCornerShape(58.dp)).background(surface)
                     .pointerInput(Unit) { detectTapGestures { } },
@@ -100,5 +98,4 @@ fun NameDialog(
                 ) { Text("Cancel", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Medium) }
             }
         }
-    }
 }

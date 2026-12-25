@@ -654,7 +654,7 @@ private fun GalleryApp() {
     )
 
     var albumEntries by remember { mutableStateOf(emptyList<AlbumEntry>()) }
-    LaunchedEffect(photos, prefs.manuallyAddedOtherAlbumNames, prefs.albumShowInPhotos) {
+    LaunchedEffect(photos, prefs.manuallyAddedOtherAlbumNames, prefs.removedOtherAlbumPaths, prefs.albumShowInPhotos) {
         albumEntries = withContext(Dispatchers.Default) {
             photos.groupBy { coreAlbumName(it.albumPath) ?: it.albumPath }.map { (key, list) ->
                 val sorted = list.sortedByDescending { it.dateTakenMillis }
@@ -664,8 +664,9 @@ private fun GalleryApp() {
                 val name = core ?: File(path).name.ifBlank { "Photos" }
                 val realOther = folders.all { !it.contains("/DCIM/") && !it.contains("/Pictures/") }
                 val manualOther = prefs.manuallyAddedOtherAlbumNames.any { saved -> saved.equals(name, true) || folders.any { it.equals(saved, true) || File(it).name.equals(saved, true) } }
+                val movedOut = folders.any { it in prefs.removedOtherAlbumPaths }
                 val id = if (core == "Camera") GalleryAlbumIds.CAMERA else folders.firstOrNull { it in prefs.albumShowInPhotos } ?: path
-                AlbumEntry(id, name, path, sorted, realOther || manualOther, folders = folders)
+                AlbumEntry(id, name, path, sorted, manualOther || (realOther && !movedOut), folders = folders)
             }.sortedBy { it.name.lowercase(Locale.ROOT) }
         }
     }
@@ -1255,8 +1256,11 @@ private fun GalleryApp() {
         PeekOverlay(peek, surfaceColor, textColor, accent)
 
         if (sheet != null) {
-            ModalBottomSheet(onDismissRequest = { sheet = null }, containerColor = surfaceColor, contentColor = textColor) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            ModalBottomSheet(
+                onDismissRequest = { sheet = null }, containerColor = surfaceColor, contentColor = textColor,
+                sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
                     Text(sheetTitle(sheet!!), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
                     when (sheet) {
                         "sort" -> listOf(
@@ -1336,12 +1340,14 @@ private fun GalleryApp() {
                                 scope.launch { prefRepository.setDockOrder(newDock) }; clearSelection(); sheet = null
                             })
                             if (selectedAlbumEntries.any { !it.other }) SheetRow("Add to Other Albums", onClick = {
-                                scope.launch { prefRepository.setManuallyAddedOtherAlbumNames(prefs.manuallyAddedOtherAlbumNames + selectedAlbumEntries.filterNot { it.other }.map { it.path }) }
-                                showToast("${selectedAlbumEntries.count { !it.other }} moved to Other Albums"); clearSelection(); sheet = null
+                                val adding = selectedAlbumEntries.filterNot { it.other }
+                                scope.launch { prefRepository.moveToOtherAlbums(adding.map { it.path }, adding.flatMap { it.folders }.toSet()) }
+                                showToast("${adding.size} moved to Other Albums"); clearSelection(); sheet = null
                             })
-                            if (selectedAlbumEntries.any { entry -> prefs.manuallyAddedOtherAlbumNames.any { entry.matchesKey(it) } }) SheetRow("Remove from Other Albums", onClick = {
-                                val removable = selectedAlbumEntries.filter { entry -> prefs.manuallyAddedOtherAlbumNames.any { entry.matchesKey(it) } }
-                                scope.launch { prefRepository.setManuallyAddedOtherAlbumNames(prefs.manuallyAddedOtherAlbumNames.filterNot { name -> removable.any { it.matchesKey(name) } }) }
+                            if (selectedAlbumEntries.any { it.other }) SheetRow("Remove from Other Albums", onClick = {
+                                val removing = selectedAlbumEntries.filter { it.other }
+                                val names = prefs.manuallyAddedOtherAlbumNames.filter { name -> removing.any { it.matchesKey(name) } }.toSet()
+                                scope.launch { prefRepository.removeFromOtherAlbums(names, removing.flatMap { it.folders }) }
                                 showToast("Removed from Other Albums"); clearSelection(); sheet = null
                             })
                             if (selectedAlbumEntries.any { !prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Show in Photos", onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, true) } }; showToast("Now shown in Photos"); clearSelection(); sheet = null })
@@ -1769,8 +1775,8 @@ private fun decodeDetailTile(item: PhotoItem, orientation: Int, zoom: Float, pan
 
 @Composable
 private fun ViewerDetailLayer(item: PhotoItem, orientation: Int, zoom: () -> Float, pan: () -> Offset, quarter: () -> Int, vw: Float, vh: Float, hidden: Boolean, dismissY: () -> Float) {
-    var tile by remember(item.id) { mutableStateOf<DetailTile?>(null) }
-    LaunchedEffect(item.id, orientation) {
+    var tile by remember(item.id, vw, vh) { mutableStateOf<DetailTile?>(null) }
+    LaunchedEffect(item.id, orientation, vw, vh) {
         androidx.compose.runtime.snapshotFlow { Triple(zoom(), pan(), quarter()) }.collectLatest { (z, p, q) ->
             tile = null
             if (z <= 1.3f || q < 0) return@collectLatest
@@ -3333,6 +3339,13 @@ private fun ViewerScreen(
             val r = Math.toRadians(angle.toDouble())
             return turnFit(angle) * (kotlin.math.abs(kotlin.math.sin(r)).toFloat() * fittedWidthPx + kotlin.math.abs(kotlin.math.cos(r)).toFloat() * fittedHeightPx)
         }
+        // zoom at which the picture covers the whole screen; 2.2x when it already does
+        fun fillZoom(): Float {
+            val cover = maxOf(viewportWidthPx / boundW(turn).coerceAtLeast(1f), viewportHeightPx / boundH(turn).coerceAtLeast(1f))
+            return if (cover > 1.05f) cover else 2.2f
+        }
+        // the picture is fitted again when the screen turns
+        LaunchedEffect(viewportWidthPx, viewportHeightPx) { flingJob?.cancel(); zoomLocal = 1f; pan = Offset.Zero }
         // pages around the current photo are loaded ahead of time and swapped by visibility, so swiping never shows a blank frame
         Box(
             Modifier.fillMaxSize()
@@ -3382,7 +3395,7 @@ private fun ViewerScreen(
                                 val centroid = event.calculateCentroid(useCurrent = false)
                                 val current = zoomLocal
                                 if (zoomChange != 1f || turnChange != 0f || (current > 1f && panChange != Offset.Zero)) {
-                                    val next = (current * zoomChange).coerceIn(1f, maxZoom)
+                                    val next = (current * zoomChange).coerceIn(1f, maxOf(maxZoom, fillZoom()))
                                     turn += turnChange
                                     if (next <= 1f) {
                                         zoomLocal = 1f
@@ -3480,7 +3493,7 @@ private fun ViewerScreen(
                         dragAmount = 0f
                     })
                 }
-                .pointerInput(item.id, showInfo) {
+                .pointerInput(item.id, showInfo, viewportWidthPx, viewportHeightPx, imageAspect) {
                     detectTapGestures(
                         onTap = { if (showInfo) onInfo() else barsVisible = !barsVisible },
                         onLongPress = { startPhotoDrag(dragHost, dragContext, listOf(item)) },
@@ -3489,8 +3502,12 @@ private fun ViewerScreen(
                             val current = zoomLocal
                             val startPan = pan
                             val start = Offset(tap.x - viewportWidthPx / 2f, tap.y - viewportHeightPx / 2f)
-                            // high-resolution photos zoom in twice (2.2x, then 4.4x) before returning to fit
-                            val targetScale = if (item.isHighRes) { if (current < 1.5f) 2.2f else if (current < 3.3f) 4.4f else 1f } else { if (current > 1f) 1f else 2.2f }
+                            // high-resolution photos zoom in twice (fill the screen, then double) before returning to fit
+                            val first = fillZoom()
+                            val second = (first * 2f).coerceAtMost(maxOf(maxZoom, first))
+                            val targetScale = if (item.isHighRes) {
+                                if (current < first - .1f) first else if (current < second - .1f) second else 1f
+                            } else { if (current > 1.01f) 1f else first }
                             val targetOffset = if (targetScale == 1f) Offset.Zero else {
                                 val ratio = targetScale / current.coerceAtLeast(1f)
                                 val raw = Offset(start.x - ratio * (start.x - pan.x), start.y - ratio * (start.y - pan.y))

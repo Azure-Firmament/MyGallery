@@ -227,7 +227,7 @@ object BackupArchive {
 
     /** True when a JPEG already carries this taken date, so it needn't be rewritten. */
     internal fun holdsDate(file: File, millis: Long): Boolean {
-        if (file.extension.lowercase(Locale.ROOT) !in setOf("jpg", "jpeg")) return false
+        if (file.extension.lowercase(Locale.ROOT) !in setOf("jpg", "jpeg", "png", "webp")) return false
         val wanted = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(millis))
         return runCatching {
             androidx.exifinterface.media.ExifInterface(file.path)

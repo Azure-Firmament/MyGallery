@@ -96,10 +96,13 @@ import com.mygallery.offline.data.BackupArchive
 import com.mygallery.offline.data.BackupAuto
 import com.mygallery.offline.data.BackupFolder
 import com.mygallery.offline.data.BackupItem
+import com.mygallery.offline.data.BackupIssue
+import com.mygallery.offline.data.BackupIssues
 import com.mygallery.offline.data.BackupSync
 import com.mygallery.offline.data.LinkedBackup
 import com.mygallery.offline.data.PresentFile
 import com.mygallery.offline.ui.SyncFlow
+import com.mygallery.offline.ui.IssuesScreen
 import com.mygallery.offline.ui.ManageBackup
 import com.mygallery.offline.ui.BackupColors
 import com.mygallery.offline.ui.BackupDraft
@@ -476,6 +479,11 @@ private fun GalleryApp() {
     var manageTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     var manageDirs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var startNewBackup by remember { mutableStateOf<() -> Unit>({}) }
+    var confirmForever by remember { mutableStateOf<Pair<Int, () -> Unit>?>(null) }
+    var issues by remember { mutableStateOf<List<BackupIssue>>(emptyList()) }
+    var issueBusy by remember { mutableStateOf(false) }
+    var issueTick by remember { mutableIntStateOf(0) }
+    var showIssues by remember { mutableStateOf(false) }
     var syncQueue by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     // ask about anything automatic sync had to leave for the user
     LaunchedEffect(photos.isNotEmpty()) {
@@ -844,6 +852,7 @@ private fun GalleryApp() {
             "Edit" -> { peek.close(); editPhoto(context, item) }
             else -> {
                 val restoring = name == "Restore"
+                val proceed: () -> Unit = {
                 viewerPhotoBounds = peek.mediaRect
                 if (restoring) restoreTargetBounds = peek.buttonRect(name) else deleteTargetBounds = peek.buttonRect(name)
                 peek.clear()
@@ -859,6 +868,8 @@ private fun GalleryApp() {
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { hiddenPhotoIds = hiddenPhotoIds - item.id; showToast(if (restoring) "Could not restore photo" else "Could not delete photo") }
                 }
+                }
+                if (!restoring && item.isTrashed) { peek.clear(); confirmForever = 1 to proceed } else proceed()
             }
         }
     }
@@ -1034,7 +1045,7 @@ private fun GalleryApp() {
                             onTapSort = { sheet = "sort" }, onScroll = { albumScroll.floatValue = it },
                         )
                         Page.SETTINGS -> SettingsScreen(
-                            prefs = prefs, skipped = skipped, topInset = statusInset + 64.dp, muted = muted, textColor = textColor, accent = accent, line = line,
+                            prefs = prefs, skipped = skipped, topInset = statusInset + 64.dp, issueCount = issues.size, onIssues = { showIssues = true }, muted = muted, textColor = textColor, accent = accent, line = line,
                             onTheme = { value -> scope.launch { prefRepository.setTheme(value) } },
                             onDynamicColors = { value -> scope.launch { prefRepository.setDynamicColors(value) } },
                             onMetaDate = { value -> scope.launch { prefRepository.setUseMetaDate(value) } },
@@ -1120,8 +1131,9 @@ private fun GalleryApp() {
                                     moveReturnPage = page; moveFromViewer = false; page = Page.MOVE_COPY
                                 }
                                 "Create" -> sheet = "create"
-                                "Delete" -> if (page == Page.BIN) scope.launch {
+                                "Delete" -> if (page == Page.BIN) {
                                     val items = binPhotos.filter { it.id in selectedPhotos }
+                                    if (items.isNotEmpty()) confirmForever = items.size to { scope.launch {
                                     try {
                                         animatePhotoOperation(items, GalleryAnimationKind.DELETE_FOREVER)
                                         repository.deleteForever(items.map { it.id })
@@ -1129,6 +1141,7 @@ private fun GalleryApp() {
                                         clearSelection(); showToast("Deleted forever")
                                     } catch (cancelled: CancellationException) { throw cancelled }
                                     catch (failure: Exception) { hiddenPhotoIds = hiddenPhotoIds - items.map { it.id }.toSet(); showToast(failure.message ?: "Delete failed") }
+                                    }; Unit }
                                 } else if (selectedAlbums.isNotEmpty()) dialog = "delete_albums" else scope.launch {
                                     val items = photosForPage.filter { it.id in selectedPhotos }
                                     try {
@@ -1187,7 +1200,7 @@ private fun GalleryApp() {
                     onZoom = { viewerZoom = it }, onInfo = { viewerInfo = !viewerInfo },
                     onDelete = {
                         val item = viewerItems.getOrNull(viewerIndex)
-                        if (item != null) scope.launch {
+                        val proceed: () -> Unit = { if (item != null) scope.launch {
                             try {
                                 animatePhotoOperation(listOf(item), if (item.isTrashed) GalleryAnimationKind.DELETE_FOREVER else GalleryAnimationKind.DELETE, fromViewer = true)
                                 if (item.isTrashed) repository.deleteForever(listOf(item.id)) else repository.trashPhotos(listOf(item))
@@ -1199,6 +1212,8 @@ private fun GalleryApp() {
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) { hiddenPhotoIds = hiddenPhotoIds - item.id; showToast("Could not delete photo") }
                         }
+                        }
+                        if (item?.isTrashed == true) { confirmForever = 1 to proceed } else { proceed() }
                     },
                     onPhotoBounds = { viewerPhotoBounds = it },
                     onDeleteTargetBounds = { deleteTargetBounds = it },
@@ -1554,6 +1569,42 @@ private fun GalleryApp() {
             }
         }
         backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
+        confirmForever?.let { (count, proceed) ->
+            AlertDialog(
+                onDismissRequest = { confirmForever = null },
+                title = { Text("Delete $count item${if (count == 1) "" else "s"} permanently?") },
+                text = { Text("This can't be undone.", color = muted) },
+                confirmButton = { TextButton(onClick = { confirmForever = null; proceed() }) { Text("Delete") } },
+                dismissButton = { TextButton(onClick = { confirmForever = null }) { Text("Cancel") } },
+            )
+        }
+        // Settings > Back-up issues: looked up whenever Settings is open
+        LaunchedEffect(page, photos, issueTick) {
+            if (page != Page.SETTINGS) { showIssues = false; return@LaunchedEffect }
+            issueBusy = true
+            val bin = repository.scanBin()
+            issues = withContext(Dispatchers.IO) { runCatching { BackupIssues.scan(context, photos, bin, metaOverrides) }.getOrDefault(emptyList()) }
+            issueBusy = false
+        }
+        fun changeIssues(work: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+            if (issueBusy) return
+            issueBusy = true
+            scope.launch {
+                try { withContext(Dispatchers.IO) { work() } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { showToast(failure.message ?: "Couldn't resolve") }
+                metaOverrides = com.mygallery.offline.data.MetaDateStore.load(context)
+                doRefresh()
+                issueTick++
+            }
+        }
+        if (showIssues) IssuesScreen(
+            issues, issueBusy, backupColors,
+            onResolve = { chosen -> changeIssues { BackupIssues.resolve(context, chosen, photos, repository.scanBin(), metaOverrides) { ensureActive() } } },
+            onDismiss = { chosen -> changeIssues { BackupIssues.dismiss(context, chosen) } },
+            onLocate = { issue, found, resume -> changeIssues { BackupIssues.locate(context, issue.file, found, resume) } },
+            onClose = { showIssues = false },
+        )
         SyncFlow(syncTargets, backupColors, input = { backup ->
             BackupAuto.input(backup, photos, repository.scanBin(), metaOverrides)
         }, toast = ::showToast, onClose = {
@@ -2947,7 +2998,7 @@ private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Bo
 }
 
 @Composable
-private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit, onDynamicColors: (Boolean) -> Unit = {}, onMetaDate: (Boolean) -> Unit = {}) {
+private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit, onDynamicColors: (Boolean) -> Unit = {}, onMetaDate: (Boolean) -> Unit = {}, issueCount: Int = 0, onIssues: () -> Unit = {}) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = topInset, bottom = 24.dp)) {
         SettingsSection("Appearance", accent)
         SettingsRow("Theme", textColor, muted) {
@@ -2969,6 +3020,9 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
         }
         Divider(color = line)
         SettingsSection("Library", accent)
+        if (issueCount > 0) Box(Modifier.clickable(onClick = onIssues)) {
+            SettingsRow("Back-up issues", textColor, muted, "$issueCount to review") { Text("$issueCount", color = accent) }
+        }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) { Text("Storage", color = textColor); Text("All media stays on this device. No cloud, no account.", color = muted, fontSize = 13.sp) }
     }
 }

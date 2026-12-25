@@ -7,7 +7,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Taken dates the user set by hand. Kept here for every format and, for JPEG, also written into the file. */
+/** Taken dates the user set by hand. Kept here for every format and written into JPEG, PNG, WebP, MP4 and MOV files too. */
 object MetaDateStore {
     private const val FILE = "meta_date_overrides.json"
     @Volatile private var cache: MutableMap<String, Long>? = null
@@ -51,7 +51,17 @@ object MetaDateStore {
 
     private fun writeExif(path: String, millis: Long) {
         val file = File(path)
-        if (file.extension.lowercase(Locale.ROOT) !in setOf("jpg", "jpeg")) return
+        val extension = file.extension.lowercase(Locale.ROOT)
+        if (extension in setOf("mp4", "mov", "m4v")) {
+            try {
+                val modified = file.lastModified()
+                VideoDates.write(path, millis)
+                file.setLastModified(modified)
+            } catch (_: Exception) {
+            }
+            return
+        }
+        if (extension !in setOf("jpg", "jpeg", "png", "webp")) return
         try {
             val modified = file.lastModified()
             val text = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(millis))

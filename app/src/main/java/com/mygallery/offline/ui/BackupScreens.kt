@@ -59,7 +59,7 @@ import java.util.Locale
 class BackupColors(val bg: Color, val surface: Color, val text: Color, val muted: Color, val accent: Color, val line: Color)
 
 /** What has been typed on the back-up page; kept while the folder picker is open. */
-class BackupDraft(initialFile: String, albumNames: List<String>) {
+class BackupDraft(initialFile: String, albumNames: List<String>, val editing: Boolean = false) {
     var fileName by mutableStateOf(initialFile)
     val folderNames = mutableStateListOf<String>().apply { addAll(albumNames) }
     var password by mutableStateOf("")
@@ -70,7 +70,7 @@ class BackupDraft(initialFile: String, albumNames: List<String>) {
         BackupArchive.nameProblem(fileName)?.let { return "File name: $it" }
         folderNames.forEach { name -> BackupArchive.nameProblem(name)?.let { return "Folder name: $it" } }
         if (folderNames.map { it.trim().lowercase(Locale.ROOT) }.toSet().size != folderNames.size) return "Folder names must be different"
-        if (password.isEmpty()) return "Enter a password"
+        if (password.isEmpty() && !editing) return "Enter a password"
         if (password != repeat) return "The passwords don't match"
         return null
     }
@@ -105,14 +105,15 @@ private fun Field(label: String, value: String, colors: BackupColors, onChange: 
 }
 
 @Composable
-fun BackupSetupScreen(draft: BackupDraft, itemCount: Int, colors: BackupColors, onClose: () -> Unit) {
+fun BackupSetupScreen(draft: BackupDraft, itemCount: Int?, colors: BackupColors, onClose: () -> Unit, onSave: () -> Unit = {}) {
     BackHandler(onBack = onClose)
     var show by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Column(Modifier.screen(colors).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Header("Back-up as zip", colors, onClose, onClose)
+        Header(if (draft.editing) "Edit back-up" else "Back-up as zip", colors, onClose, onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Text("$itemCount ${if (itemCount == 1) "item" else "items"}", color = colors.muted, fontSize = 15.sp)
+            if (itemCount != null) Text("$itemCount ${if (itemCount == 1) "item" else "items"}", color = colors.muted, fontSize = 15.sp)
+            else Text("Leave the password empty to keep the current one.", color = colors.muted, fontSize = 15.sp)
             Field("File name (${BackupArchive.EXTENSION})", draft.fileName, colors, { draft.fileName = it; error = null })
             draft.folderNames.forEachIndexed { index, name ->
                 Field(if (draft.folderNames.size == 1) "Folder name" else "Folder ${index + 1} name", name, colors, { draft.folderNames[index] = it; error = null })
@@ -127,10 +128,10 @@ fun BackupSetupScreen(draft: BackupDraft, itemCount: Int, colors: BackupColors, 
             error?.let { Text(it, color = Color(0xFFFF6B60), fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
         }
         Button(
-            onClick = { error = draft.problem(); if (error == null) draft.picking = true },
+            onClick = { error = draft.problem(); if (error == null) { if (draft.editing) onSave() else draft.picking = true } },
             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
             modifier = Modifier.fillMaxWidth().padding(16.dp),
-        ) { Text("Back-up", fontSize = 16.sp) }
+        ) { Text(if (draft.editing) "Save" else "Back-up", fontSize = 16.sp) }
     }
 }
 

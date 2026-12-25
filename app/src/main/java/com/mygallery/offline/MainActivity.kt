@@ -100,6 +100,7 @@ import com.mygallery.offline.data.BackupSync
 import com.mygallery.offline.data.LinkedBackup
 import com.mygallery.offline.data.PresentFile
 import com.mygallery.offline.ui.SyncFlow
+import com.mygallery.offline.ui.ManageBackup
 import com.mygallery.offline.ui.BackupColors
 import com.mygallery.offline.ui.BackupDraft
 import com.mygallery.offline.ui.BackupProgress
@@ -472,6 +473,9 @@ private fun GalleryApp() {
     var backupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var restoring by remember { mutableStateOf(false) }
     var syncTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
+    var manageTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
+    var manageDirs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var startNewBackup by remember { mutableStateOf<() -> Unit>({}) }
     var syncQueue by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     // ask about anything automatic sync had to leave for the user
     LaunchedEffect(photos.isNotEmpty()) {
@@ -1285,7 +1289,7 @@ private fun GalleryApp() {
                                 syncTargets = linkedBackups
                                 sheet = null
                             })
-                            SheetRow("Back-up as zip", onClick = {
+                            fun newBackup() {
                                 val chosen = selectedAlbumEntries.filter { it.photos.isNotEmpty() }
                                 if (chosen.isEmpty()) showToast("Nothing to back up")
                                 else {
@@ -1296,6 +1300,15 @@ private fun GalleryApp() {
                                     )
                                 }
                                 sheet = null
+                            }
+                            SheetRow(if (linkedBackups.isEmpty()) "Back-up as zip" else "Back-up", onClick = {
+                                if (linkedBackups.isEmpty()) newBackup()
+                                else {
+                                    manageDirs = selectedFolders
+                                    manageTargets = linkedBackups
+                                    startNewBackup = { newBackup() }
+                                    sheet = null
+                                }
                             })
                             SheetRow("Select all", onClick = { selectedAlbums.clear(); selectedAlbums.addAll(albumEntries.map { it.path }); sheet = null })
                             SheetRow(if (selectedAlbumEntries.all { entry -> prefs.dockOrder.any { it == entry.id || it in entry.folders } }) "Move to More Albums" else "Pin to dock", onClick = {
@@ -1548,7 +1561,14 @@ private fun GalleryApp() {
             syncQueue = syncQueue.drop(1)
             syncTargets = syncQueue.take(1)
             clearSelection()
+            // recovered originals need to show up, with their dates
+            metaOverrides = com.mygallery.offline.data.MetaDateStore.load(context)
+            doRefresh()
         })
+        ManageBackup(manageTargets, manageDirs, backupColors, ::showToast, onNew = { manageTargets = emptyList(); startNewBackup() }) {
+            manageTargets = emptyList()
+            clearSelection()
+        }
         RestoreFlow(restoring, backupColors, ::showToast, onClose = { restoring = false }) { result ->
             restoring = false
             metaOverrides = metaOverrides + result.takenDates

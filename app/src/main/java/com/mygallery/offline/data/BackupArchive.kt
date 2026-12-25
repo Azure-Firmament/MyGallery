@@ -226,7 +226,7 @@ object BackupArchive {
     }
 
     /** True when a JPEG already carries this taken date, so it needn't be rewritten. */
-    private fun holdsDate(file: File, millis: Long): Boolean {
+    internal fun holdsDate(file: File, millis: Long): Boolean {
         if (file.extension.lowercase(Locale.ROOT) !in setOf("jpg", "jpeg")) return false
         val wanted = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(millis))
         return runCatching {
@@ -266,7 +266,7 @@ object BackupArchive {
     }
 
     /** The password, encrypted with a key that never leaves the Android Keystore. */
-    private fun seal(password: String): String {
+    internal fun seal(password: String): String {
         val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val key = keys.getKey(KEY_ALIAS, null) as? SecretKey ?: KeyGenerator
             .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {

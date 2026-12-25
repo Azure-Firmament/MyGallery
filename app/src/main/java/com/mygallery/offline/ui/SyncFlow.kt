@@ -38,6 +38,8 @@ fun SyncFlow(
     var locating by remember(targets) { mutableStateOf(false) }
     var plan by remember(targets) { mutableStateOf<SyncPlan?>(null) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    // answer to the first question, when there are two
+    var recoverLost by remember(targets) { mutableStateOf<Boolean?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
 
     fun fail(failure: Exception) {
@@ -45,11 +47,11 @@ fun SyncFlow(
         onClose()
     }
 
-    suspend fun commit(ready: SyncPlan, recover: Boolean) {
+    suspend fun commit(ready: SyncPlan, recover: Boolean, originals: Boolean?) {
         progress = 0 to ready.kept.size
         try {
             val changed = withContext(Dispatchers.IO) {
-                BackupSync.apply(context, ready, recover, { ensureActive() }) { done, total -> progress = done to total }
+                BackupSync.apply(context, ready, recover, originals, { ensureActive() }) { done, total -> progress = done to total }
             }
             toast(if (changed) "Back-up synced" else "Already up to date")
             onClose()
@@ -78,9 +80,9 @@ fun SyncFlow(
         } else {
             val now = input(backup)
             val ready = withContext(Dispatchers.IO) {
-                BackupSync.plan(context, backup.file, now.files, now.dirs, now.bin, now.overrides, rebuild)
+                BackupSync.plan(context, backup.file, now.files, now.dirs, now.bin, now.overrides, rebuild, now.elsewhere)
             }
-            if (ready.needsConfirmation) { plan = ready } else { commit(ready, false) }
+            if (ready.needsConfirmation) { recoverLost = null; plan = ready } else { commit(ready, false, null) }
         }
     }
 
@@ -123,7 +125,17 @@ fun SyncFlow(
         )
     }
     val ready = plan
-    if (ready != null) AlertDialog(
+    // copies missing from the file are asked about first, then deleted originals
+    fun answerLost(recover: Boolean) {
+        val current = ready ?: return
+        if (current.deleted.isNotEmpty()) { recoverLost = recover } else { plan = null; step { commit(current, recover, null) } }
+    }
+    fun answerDeleted(originals: Boolean) {
+        val current = ready ?: return
+        plan = null
+        step { commit(current, recoverLost ?: false, originals) }
+    }
+    if (ready != null && ready.lost.isNotEmpty() && recoverLost == null) AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Missing from back-up") },
         text = {
@@ -139,11 +151,26 @@ fun SyncFlow(
         confirmButton = {
             Row {
                 if (ready.lost.any { it.source != null }) {
-                    TextButton(onClick = { plan = null; step { commit(ready, true) } }) { Text("Recover") }
-                    TextButton(onClick = { plan = null; step { commit(ready, false) } }) { Text("Leave out") }
+                    TextButton(onClick = { answerLost(true) }) { Text("Recover") }
+                    TextButton(onClick = { answerLost(false) }) { Text("Leave out") }
                 } else {
-                    TextButton(onClick = { plan = null; step { commit(ready, false) } }) { Text("OK") }
+                    TextButton(onClick = { answerLost(false) }) { Text("OK") }
                 }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
+    else if (ready != null && ready.deleted.isNotEmpty()) AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Recover deleted originals?") },
+        text = {
+            val count = ready.deleted.size
+            Text("$count ${if (count == 1) "original has" else "originals have"} been deleted. The back-up still has ${if (count == 1) "it" else "them"}.")
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = { answerDeleted(true) }) { Text("Recover") }
+                TextButton(onClick = { answerDeleted(false) }) { Text("Don't recover") }
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },

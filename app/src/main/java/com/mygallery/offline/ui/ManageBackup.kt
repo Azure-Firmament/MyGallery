@@ -1,0 +1,104 @@
+package com.mygallery.offline.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.mygallery.offline.data.BackupEdit
+import com.mygallery.offline.data.LinkedBackup
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** More > Back-up for albums already backed up. [albumDirs] are the selected albums' folders. */
+@Composable
+fun ManageBackup(
+    targets: List<LinkedBackup>,
+    albumDirs: Set<String>,
+    colors: BackupColors,
+    toast: (String) -> Unit,
+    onNew: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var chosen by remember(targets) { mutableStateOf(targets.singleOrNull()) }
+    var draft by remember(targets) { mutableStateOf<BackupDraft?>(null) }
+    var stopping by remember(targets) { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    if (targets.isEmpty()) return
+    val backup = chosen
+    val editing = draft
+
+    if (editing != null && backup != null) {
+        BackupSetupScreen(editing, null, colors, onClose) {
+            if (job?.isActive != true) job = scope.launch {
+                progress = 0 to 0
+                try {
+                    withContext(Dispatchers.IO) {
+                        BackupEdit.save(context, backup.file, editing.fileName, editing.password, editing.folderNames.toList(), { ensureActive() }) { done, total -> progress = done to total }
+                    }
+                    toast("Back-up updated")
+                    onClose()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    toast(failure.message ?: "Couldn't save the changes")
+                } finally {
+                    progress = null
+                }
+            }
+        }
+    } else if (backup == null) AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Which back-up?") },
+        text = { Column { targets.forEach { Text(it.file.name, Modifier.fillMaxWidth().clickable { chosen = it }.padding(vertical = 12.dp)) } } },
+        confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    ) else if (!stopping) AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(backup.file.name) },
+        text = {
+            Column {
+                listOf<Pair<String, () -> Unit>>(
+                    "Edit back-up" to {
+                        runCatching { BackupDraft(backup.file.nameWithoutExtension, BackupEdit.folderNames(context, backup.file), true) }
+                            .onSuccess { draft = it }.onFailure { toast(it.message ?: "Couldn't open this back-up"); onClose() }
+                        Unit
+                    },
+                    "Stop back-up" to { stopping = true },
+                    "New back-up" to onNew,
+                ).forEach { (label, action) -> Text(label, Modifier.fillMaxWidth().clickable(onClick = action).padding(vertical = 14.dp)) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    ) else {
+        val several = backup.folders.size > 1 && backup.folders.any { dirs -> dirs.none { it in albumDirs } }
+        fun stop(dirs: Set<String>?) {
+            runCatching { BackupEdit.stop(context, backup.file, dirs) }
+                .onSuccess { toast("Back-up stopped. The file was kept") }.onFailure { toast(it.message ?: "Couldn't stop") }
+            onClose()
+        }
+        AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text("Stop back-up?") },
+            text = { Text("${backup.file.name} stays where it is, but will no longer be synced.") },
+            confirmButton = {
+                Row {
+                    if (several) TextButton(onClick = { stop(albumDirs) }) { Text("This album") }
+                    TextButton(onClick = { stop(null) }) { Text(if (several) "Whole back-up" else "Stop") }
+                }
+            },
+            dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        )
+    }
+    progress?.let { BackupProgress(it.first, it.second, colors, "Saving") { job?.cancel() } }
+}

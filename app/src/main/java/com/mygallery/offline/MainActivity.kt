@@ -561,6 +561,10 @@ private fun GalleryApp() {
         BinPurgeWorker.schedule(context)
         BackupAuto.schedule(context)
     }
+    // changes made or seen while the app is open reach the back-ups without waiting for Android
+    LaunchedEffect(photos, metaOverrides, scannedOnce) {
+        if (scannedOnce) BackupAuto.nudge(context)
+    }
     LaunchedEffect(Unit) {
         // show the previous scan straight away; the real scan below replaces it silently
         if (rawPhotos.isEmpty()) {

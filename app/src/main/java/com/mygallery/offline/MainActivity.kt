@@ -93,15 +93,13 @@ import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import com.mygallery.offline.data.MediaImport
 import com.mygallery.offline.data.BackupArchive
+import com.mygallery.offline.data.BackupAuto
 import com.mygallery.offline.data.BackupFolder
 import com.mygallery.offline.data.BackupItem
 import com.mygallery.offline.data.BackupSync
-import com.mygallery.offline.data.BinFile
 import com.mygallery.offline.data.LinkedBackup
 import com.mygallery.offline.data.PresentFile
-import com.mygallery.offline.data.SyncFile
 import com.mygallery.offline.ui.SyncFlow
-import com.mygallery.offline.ui.SyncInput
 import com.mygallery.offline.ui.BackupColors
 import com.mygallery.offline.ui.BackupDraft
 import com.mygallery.offline.ui.BackupProgress
@@ -266,7 +264,7 @@ private fun AlbumEntry.matchesKey(key: String): Boolean =
     key == id || key.equals(name, true) || folders.any { it.equals(key, true) || File(it).name.equals(key, true) }
 
 /** Folders that apps scatter across storage are shown as one album. Null for ordinary folders. */
-private fun coreAlbumName(path: String): String? {
+internal fun coreAlbumName(path: String): String? {
     val folder = File(path).name.lowercase(Locale.ROOT)
     val full = path.lowercase(Locale.ROOT) + "/"
     val mediaArea = listOf("/dcim/", "/pictures/", "/movies/", "/download/", "/android/media/").any { it in full }
@@ -277,7 +275,7 @@ private fun coreAlbumName(path: String): String? {
         folder in setOf("screenshots", "screenshot") -> "Screenshots"
         folder in setOf("screenrecorder", "screenrecords", "screenrecordings", "screen recordings", "screen_recordings") -> "Screen recordings"
         folder == "instagram" -> "Instagram"
-        folder == "twitter" || (folder == "x" && mediaArea) -> "X"
+        folder == "twitter" || (folder == "x" && mediaArea) -> "Twitter"
         folder == "reddit" -> "Reddit"
         folder in setOf("telegram", "telegram images", "telegram video") -> "Telegram"
         folder == "snapchat" -> "Snapchat"
@@ -302,6 +300,11 @@ private class SnapshotSelectionSet<E> : AbstractMutableSet<E>() {
 }
 
 class MainActivity : ComponentActivity() {
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) BackupAuto.soon(applicationContext)
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // in the background: give the image cache back so the system has less reason to stop the app
@@ -469,6 +472,13 @@ private fun GalleryApp() {
     var backupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var restoring by remember { mutableStateOf(false) }
     var syncTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
+    // ask about anything automatic sync had to leave for the user
+    LaunchedEffect(photos.isNotEmpty()) {
+        if (photos.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(1500)
+        val due = withContext(Dispatchers.IO) { BackupAuto.due(context) }
+        if (due != null && syncTargets.isEmpty()) syncTargets = listOf(due)
+    }
     var moveSources by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var moveReturnPage by remember { mutableStateOf(Page.PHOTOS) }
     var moveFromViewer by remember { mutableStateOf(false) }
@@ -536,6 +546,7 @@ private fun GalleryApp() {
         if (splash) delay(900)
         splash = false
         BinPurgeWorker.schedule(context)
+        BackupAuto.schedule(context)
     }
     LaunchedEffect(Unit) {
         // show the previous scan straight away; the real scan below replaces it silently
@@ -1520,19 +1531,7 @@ private fun GalleryApp() {
         }
         backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
         SyncFlow(syncTargets, backupColors, input = { backup ->
-            // a merged core album also takes in folders of the same name that appeared later
-            val dirs = backup.folders.map { recorded ->
-                val core = recorded.firstNotNullOfOrNull { coreAlbumName(it) }
-                if (recorded.size < 2 || core == null) recorded
-                else (recorded + photos.map { it.albumPath }.filter { coreAlbumName(it) == core }).distinct()
-            }
-            val files = dirs.map { folder ->
-                val wanted = folder.toSet()
-                photos.filter { !it.isTrashed && it.albumPath in wanted }
-                    .map { SyncFile(it.path, metaOverrides[it.path] ?: it.metaDateMillis.takeIf { date -> date > 0L } ?: it.modifiedAtMillis) }
-            }
-            val bin = repository.scanBin().mapNotNull { item -> item.originalPath?.let { BinFile(it, item.path) } }
-            SyncInput(dirs, files, bin, metaOverrides)
+            BackupAuto.input(backup, photos, repository.scanBin(), metaOverrides)
         }, toast = ::showToast, onClose = { syncTargets = emptyList(); clearSelection() })
         RestoreFlow(restoring, backupColors, ::showToast, onClose = { restoring = false }) { result ->
             restoring = false

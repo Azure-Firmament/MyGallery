@@ -31,7 +31,7 @@ class SyncFile(val path: String, val takenMillis: Long)
 class BinFile(val originalPath: String, val binPath: String)
 
 /** One entry of the file to be written. A null [source] is copied from the old file. */
-class SyncEntry(val folder: Int, val entry: String, val source: File?, val path: String, val size: Long, val modified: Long, val taken: Long)
+class SyncEntry(val folder: Int, val entry: String, val source: File?, val path: String, val size: Long, val modified: Long, val taken: Long, val held: Boolean = false)
 
 class SyncPlan(
     val file: File,
@@ -41,10 +41,27 @@ class SyncPlan(
     val added: Int,
     val replaced: Int,
     val needsConfirmation: Boolean,
+    val before: String,
 )
 
 /** One-way sync, album > back-up. */
 object BackupSync {
+    /** Guards read-change-write of the list; [syncLock] lets only one file be rewritten at a time. */
+    internal val storeLock = Any()
+    private val syncLock = Any()
+
+    /** Marks a back-up that needs the user. A finished sync clears it. */
+    fun flag(context: Context, file: File) = synchronized(storeLock) {
+        val all = records(context)
+        all.objects().forEach { if (it.getString("file") == file.absolutePath) it.put("attention", true) }
+        write(context, all)
+    }
+
+    fun flagged(context: Context): List<LinkedBackup> {
+        val marked = records(context).objects().filter { it.optBoolean("attention") }.map { it.getString("file") }.toSet()
+        return linked(context).filter { it.file.absolutePath in marked }
+    }
+
     private fun store(context: Context) = AtomicFile(File(context.filesDir, "backups.json"))
 
     private fun records(context: Context): JSONArray {
@@ -80,7 +97,7 @@ object BackupSync {
      * Finds folders renamed or moved outside the app: a linked folder that no longer exists is
      * matched to the folder now holding most of its files, by size and modified time.
      */
-    fun follow(context: Context, present: List<PresentFile>) {
+    fun follow(context: Context, present: List<PresentFile>): Unit = synchronized(storeLock) {
         val all = records(context)
         val byStamp = present.groupBy { it.size to it.modified }
         var changed = false
@@ -104,7 +121,7 @@ object BackupSync {
     }
 
     /** Keeps the links right when an album is renamed in the gallery. */
-    fun folderRenamed(context: Context, old: String, new: String) {
+    fun folderRenamed(context: Context, old: String, new: String): Unit = synchronized(storeLock) {
         fun moved(path: String) = if (path == old || path.startsWith("$old/")) new + path.removePrefix(old) else path
         val all = records(context)
         all.objects().forEach { record ->
@@ -132,9 +149,11 @@ object BackupSync {
         val wanted = record(context, old).getJSONArray("folders").objects()
             .flatMap { folder -> folder.getJSONArray("items").objects().map { it.getString("entry") } }
         if (wanted.isNotEmpty() && wanted.none { it in entries }) throw IOException("That is a different back-up")
-        val all = records(context).objects().filter { it.getString("file") != found.absolutePath }
-        all.forEach { if (it.getString("file") == old.absolutePath) it.put("file", found.absolutePath) }
-        write(context, JSONArray(all))
+        synchronized(storeLock) {
+            val all = records(context).objects().filter { it.getString("file") != found.absolutePath }
+            all.forEach { if (it.getString("file") == old.absolutePath) it.put("file", found.absolutePath) }
+            write(context, JSONArray(all))
+        }
     }
 
     /**
@@ -176,11 +195,11 @@ object BackupSync {
                 val path = item.getString("path")
                 val entry = item.getString("entry")
                 val taken = item.getLong("taken")
-                fun keep(source: File?, at: String = path, date: Long = taken) {
+                fun keep(source: File?, at: String = path, date: Long = taken, held: Boolean = false) {
                     val from = source ?: if (rebuild) File(at) else null
                     val size = source?.length() ?: item.getLong("size")
                     val modified = source?.lastModified() ?: item.getLong("modified")
-                    kept.add(SyncEntry(index, entry, from, at, size, modified, date))
+                    kept.add(SyncEntry(index, entry, from, at, size, modified, date, held))
                 }
                 fun update(at: String) {
                     replaced++
@@ -202,6 +221,8 @@ object BackupSync {
                     }
                     binnedEdit != null && File(binnedEdit.binPath).isFile ->
                         if (rebuild) keep(File(binnedEdit.binPath)) else keep(null)
+                    // the user chose to keep this one for good
+                    item.optBoolean("held") && !rebuild -> keep(null, held = true)
                     else -> {
                         gone++
                         removed.add(SyncEntry(index, entry, null, path, item.getLong("size"), item.getLong("modified"), taken))
@@ -219,14 +240,17 @@ object BackupSync {
             // emptied, vanished, or many lost at once
             if (gone > 0 && (gone == items.size || dirs.none { File(it).isDirectory } || (gone >= 5 && gone * 5 > items.size))) risky = true
         }
-        return SyncPlan(file, record, kept, removed, added, replaced, risky)
+        return SyncPlan(file, record, kept, removed, added, replaced, risky, record.toString())
     }
 
     /** Writes the result. Returns false when nothing in the file needed to change. */
-    fun apply(context: Context, plan: SyncPlan, keepRemoved: Boolean, checkCancelled: () -> Unit, onProgress: (Int, Int) -> Unit): Boolean {
+    fun apply(context: Context, plan: SyncPlan, keepRemoved: Boolean, checkCancelled: () -> Unit, onProgress: (Int, Int) -> Unit): Boolean = synchronized(syncLock) {
+        if (record(context, plan.file).toString() != plan.before) throw IOException("The back-up has just changed. Sync again")
         val old = plan.file.takeIf { it.isFile }
         // a rebuild has no old copy to keep
-        val entries = if (keepRemoved && old != null) plan.kept + plan.removed else plan.kept
+        val entries = if (keepRemoved && old != null) plan.kept + plan.removed.map {
+            SyncEntry(it.folder, it.entry, null, it.path, it.size, it.modified, it.taken, true)
+        } else plan.kept
         val changed = old == null || plan.added > 0 || plan.replaced > 0 || (!keepRemoved && plan.removed.isNotEmpty())
         val names = plan.record.getJSONArray("folders").objects().map { it.getString("name") }
         if (changed) {
@@ -234,6 +258,10 @@ object BackupSync {
             val directory = plan.file.parentFile ?: throw IOException("Can't save here")
             if (!directory.isDirectory && !directory.mkdirs()) throw IOException("The back-up folder can't be created")
             if (StatFs(directory.path).availableBytes < entries.sumOf { it.size } + 1_048_576L) throw IOException("Not enough free space")
+            // left behind if the system stopped an earlier run
+            directory.listFiles()?.filter {
+                it.name.startsWith(".backup") && it.name.endsWith(".part") && System.currentTimeMillis() - it.lastModified() > 3_600_000L
+            }?.forEach { it.delete() }
             val partial = File.createTempFile(".backup", ".part", directory)
             val source = old?.let { ZipFile(it, password.toCharArray()) }
             try {
@@ -274,12 +302,15 @@ object BackupSync {
         plan.record.getJSONArray("folders").objects().forEachIndexed { index, folder ->
             val items = JSONArray()
             entries.filter { it.folder == index }.forEach {
-                items.put(JSONObject().put("path", it.path).put("entry", it.entry).put("size", it.size).put("modified", it.modified).put("taken", it.taken))
+                items.put(JSONObject().put("path", it.path).put("entry", it.entry).put("size", it.size).put("modified", it.modified).put("taken", it.taken).put("held", it.held))
             }
             folder.put("items", items)
         }
-        val all = records(context).objects().map { if (it.getString("file") == plan.file.absolutePath) plan.record else it }
-        write(context, JSONArray(all))
-        return changed
+        plan.record.remove("attention")
+        synchronized(storeLock) {
+            val all = records(context).objects().map { if (it.getString("file") == plan.file.absolutePath) plan.record else it }
+            write(context, JSONArray(all))
+        }
+        changed
     }
 }

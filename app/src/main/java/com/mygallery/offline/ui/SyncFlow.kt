@@ -12,9 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.mygallery.offline.data.BackupSync
-import com.mygallery.offline.data.BinFile
 import com.mygallery.offline.data.LinkedBackup
-import com.mygallery.offline.data.SyncFile
+import com.mygallery.offline.data.SyncInput
 import com.mygallery.offline.data.SyncPlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,9 +21,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** What the gallery holds now for one back-up: per folder, its directories and files. */
-class SyncInput(val dirs: List<List<String>>, val files: List<List<SyncFile>>, val bin: List<BinFile>, val overrides: Map<String, Long>)
 
 /** "Sync back-up now" for the back-ups in [targets]; empty means idle. */
 @Composable

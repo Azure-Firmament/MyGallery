@@ -112,27 +112,23 @@ object BackupEdit {
 
     /**
      * Ends syncing. With [albumDirs] only the folders mirroring those albums stop, and their
-     * copies stay in the file unchanged; without it the whole back-up is forgotten.
+     * copies stay in the file unchanged; without it every folder stops.
      */
     fun stop(context: Context, file: File, albumDirs: Set<String>?): Unit = synchronized(BackupSync.storeLock) {
         val all = BackupSync.records(context)
-        val result = JSONArray()
         for (i in 0 until all.length()) {
             val record = all.getJSONObject(i)
-            if (record.getString("file") == file.absolutePath) {
-                if (albumDirs == null) continue
-                val folders = record.getJSONArray("folders")
-                var active = 0
-                for (f in 0 until folders.length()) {
-                    val folder = folders.getJSONObject(f)
-                    val dirs = folder.getJSONArray("albumFolders")
-                    if ((0 until dirs.length()).any { dirs.getString(it) in albumDirs }) folder.put("stopped", true)
-                    if (!folder.optBoolean("stopped")) active++
+            if (record.getString("file") != file.absolutePath) continue
+            val folders = record.getJSONArray("folders")
+            for (f in 0 until folders.length()) {
+                val folder = folders.getJSONObject(f)
+                val dirs = folder.getJSONArray("albumFolders")
+                if (albumDirs == null || (0 until dirs.length()).any { dirs.getString(it) in albumDirs }) {
+                    folder.put("stopped", true)
+                    folder.remove("dismissed")
                 }
-                if (active == 0) continue
             }
-            result.put(record)
         }
-        BackupSync.write(context, result)
+        BackupSync.write(context, all)
     }
 }

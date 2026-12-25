@@ -53,6 +53,8 @@ class SyncPlan(
     val before: String,
     /** Originals that have been deleted since, still held by the file. */
     val deleted: List<SyncEntry>,
+    /** Remembered as they are but not written, when only some differences are being resolved. */
+    val untouched: List<SyncEntry> = emptyList(),
 ) {
     val needsConfirmation get() = lost.isNotEmpty() || deleted.isNotEmpty()
 }
@@ -71,7 +73,7 @@ object BackupSync {
     }
 
     fun flagged(context: Context): List<LinkedBackup> {
-        val marked = records(context).objects().filter { it.optBoolean("attention") }.map { it.getString("file") }.toSet()
+        val marked = records(context).objects().filter { it.optBoolean("attention") && !it.optBoolean("dismissed") }.map { it.getString("file") }.toSet()
         return linked(context).filter { it.file.absolutePath in marked }
     }
 
@@ -102,9 +104,10 @@ object BackupSync {
         records(context).objects().firstOrNull { it.getString("file") == file.absolutePath }
             ?: throw IOException("This back-up is no longer linked")
 
-    fun linked(context: Context): List<LinkedBackup> = records(context).objects().map { record ->
+    fun linked(context: Context): List<LinkedBackup> = records(context).objects().mapNotNull { record ->
         val active = record.getJSONArray("folders").objects().filter { !it.optBoolean("stopped") }
-        LinkedBackup(File(record.getString("file")), active.map { it.getJSONArray("albumFolders").strings() })
+        if (active.isEmpty()) null
+        else LinkedBackup(File(record.getString("file")), active.map { it.getJSONArray("albumFolders").strings() })
     }
 
     /**
@@ -383,7 +386,7 @@ object BackupSync {
         val restored = HashMap<String, SyncEntry>()
         if (originals == true && plan.deleted.isNotEmpty()) recoverOriginals(context, plan, restored, checkCancelled)
         val asked = if (originals == false) plan.deleted.map { it.entry }.toSet() else emptySet()
-        val written = (entries + excluded).map {
+        val written = (entries + excluded + plan.untouched).map {
             restored[it.entry] ?: if (it.entry !in asked) it else SyncEntry(
                 it.folder, it.entry, null, it.path, it.size, it.modified, it.taken, it.excluded, it.orphan, true,
             )

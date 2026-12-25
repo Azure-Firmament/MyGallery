@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 /** What the device holds now for one back-up: per folder, its directories and files. */
 class SyncInput(val dirs: List<List<String>>, val files: List<List<SyncFile>>, val bin: List<BinFile>, val overrides: Map<String, Long>)
 
-/** Automatic sync. It never removes a lot at once or recreates a file: those wait for the user. */
+/** Automatic sync. Missing items and missing files wait for the user. */
 object BackupAuto {
     private val asked = HashSet<String>()
 

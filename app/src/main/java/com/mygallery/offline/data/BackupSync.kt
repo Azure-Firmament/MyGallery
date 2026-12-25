@@ -30,19 +30,29 @@ class SyncFile(val path: String, val takenMillis: Long)
 /** A Bin item: where it came from and where it is now. */
 class BinFile(val originalPath: String, val binPath: String)
 
-/** One entry of the file to be written. A null [source] is copied from the old file. */
-class SyncEntry(val folder: Int, val entry: String, val source: File?, val path: String, val size: Long, val modified: Long, val taken: Long, val held: Boolean = false)
+/**
+ * One item of the record. A null [source] is copied from the old file. [excluded] items are
+ * remembered but not stored; [orphan] items no longer have their original in the album.
+ */
+class SyncEntry(
+    val folder: Int, val entry: String, val source: File?, val path: String, val size: Long, val modified: Long,
+    val taken: Long, val excluded: Boolean = false, val orphan: Boolean = false,
+)
 
 class SyncPlan(
     val file: File,
     val record: JSONObject,
     val kept: List<SyncEntry>,
-    val removed: List<SyncEntry>,
+    val excluded: List<SyncEntry>,
+    /** Taken out of the file by something else. A null source can't be recovered. */
+    val lost: List<SyncEntry>,
     val added: Int,
     val replaced: Int,
-    val needsConfirmation: Boolean,
+    val removed: Int,
     val before: String,
-)
+) {
+    val needsConfirmation get() = lost.isNotEmpty()
+}
 
 /** One-way sync, album > back-up. */
 object BackupSync {
@@ -105,7 +115,8 @@ object BackupSync {
             record.getJSONArray("folders").objects().forEach folder@{ folder ->
                 val dirs = folder.getJSONArray("albumFolders").strings()
                 if (dirs.any { File(it).isDirectory }) return@folder
-                val items = folder.getJSONArray("items").objects()
+                val items = folder.getJSONArray("items").objects().filter { !it.optBoolean("orphan") }
+                if (items.isEmpty()) return@folder
                 val matches = items.map { item -> byStamp[item.getLong("size") to item.getLong("modified")].orEmpty() }
                 val best = matches.flatMap { found -> found.mapNotNull { File(it.path).parent }.distinct() }
                     .groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return@folder
@@ -156,9 +167,36 @@ object BackupSync {
         }
     }
 
+    /** Which of [paths] are stored in a back-up, and which have been taken out of one. */
+    fun tracked(context: Context, paths: Set<String>): Pair<Boolean, Boolean> {
+        val found = records(context).objects()
+            .flatMap { record -> record.getJSONArray("folders").objects().flatMap { it.getJSONArray("items").objects() } }
+            .filter { it.getString("path") in paths }
+        return found.any { !it.optBoolean("excluded") } to found.any { it.optBoolean("excluded") }
+    }
+
+    /** Takes [paths] out of their back-ups, or puts them back, at the next sync. Returns the back-ups touched. */
+    fun setExcluded(context: Context, paths: Set<String>, excluded: Boolean): List<LinkedBackup> = synchronized(storeLock) {
+        val all = records(context)
+        val touched = HashSet<String>()
+        all.objects().forEach { record ->
+            record.getJSONArray("folders").objects().forEach { folder ->
+                folder.getJSONArray("items").objects().forEach { item ->
+                    if (item.getString("path") in paths && item.optBoolean("excluded") != excluded) {
+                        item.put("excluded", excluded).put("pending", !excluded)
+                        touched.add(record.getString("file"))
+                    }
+                }
+            }
+        }
+        write(context, all)
+        linked(context).filter { it.file.absolutePath in touched }
+    }
+
     /**
-     * Compares the albums with the record. [current] holds one list per folder of the back-up.
-     * With [rebuild] the old file is gone, so every entry is written again from the originals.
+     * Compares the albums with the record. Deleting or moving an original never removes its copy:
+     * only an edit replaces it. [current] holds one list per folder of the back-up.
+     * With [rebuild] the old file is gone, so only items that still have an original can be written.
      */
     fun plan(
         context: Context,
@@ -171,19 +209,21 @@ object BackupSync {
     ): SyncPlan {
         val record = record(context, file)
         val folders = record.getJSONArray("folders").objects()
+        // the list of names in a zip can be read without the password
+        val stored = if (rebuild) emptySet() else ZipFile(file).use { zip -> zip.fileHeaders.map { it.fileName }.toSet() }
         val random = SecureRandom()
         val kept = ArrayList<SyncEntry>()
-        val removed = ArrayList<SyncEntry>()
+        val excluded = ArrayList<SyncEntry>()
+        val lost = ArrayList<SyncEntry>()
         var added = 0
         var replaced = 0
-        var risky = false
+        var removed = 0
         folders.forEachIndexed { index, folder ->
             val name = folder.getString("name")
             val dirs = folderDirs[index].toSet()
             val now = current[index].associateBy { it.path }
             val items = folder.getJSONArray("items").objects()
             val claimed = HashSet<String>()
-            var gone = 0
             fun same(path: String, item: JSONObject) =
                 File(path).let { it.isFile && it.length() == item.getLong("size") && it.lastModified() == item.getLong("modified") }
             // first claim the originals that are exactly where they were
@@ -195,39 +235,48 @@ object BackupSync {
                 val path = item.getString("path")
                 val entry = item.getString("entry")
                 val taken = item.getLong("taken")
-                fun keep(source: File?, at: String = path, date: Long = taken, held: Boolean = false) {
-                    val from = source ?: if (rebuild) File(at) else null
-                    val size = source?.length() ?: item.getLong("size")
-                    val modified = source?.lastModified() ?: item.getLong("modified")
-                    kept.add(SyncEntry(index, entry, from, at, size, modified, date, held))
-                }
-                fun update(at: String) {
-                    replaced++
-                    claimed.add(at)
-                    keep(File(at), at, overrides[at] ?: now[at]?.takenMillis ?: File(at).lastModified())
-                }
-                fun edited(at: String) = overrides[at]?.let { it / 1000 != taken / 1000 } == true
                 val binned = bin.firstOrNull { same(it.binPath, item) }
                 val moved = if (inPlace[position] || binned != null) null
                 else now.keys.firstOrNull { it !in claimed && same(it, item) }
-                val binnedEdit = bin.firstOrNull { it.originalPath == path }
-                when {
-                    inPlace[position] -> if (edited(path)) update(path) else keep(null)
-                    binned != null -> if (rebuild) keep(File(binned.binPath)) else keep(null)
-                    File(path).isFile && File(path).parent in dirs && path !in claimed -> update(path)
-                    moved != null -> {
-                        claimed.add(moved)
-                        if (edited(moved)) update(moved) else keep(null, moved)
-                    }
-                    binnedEdit != null && File(binnedEdit.binPath).isFile ->
-                        if (rebuild) keep(File(binnedEdit.binPath)) else keep(null)
-                    // the user chose to keep this one for good
-                    item.optBoolean("held") && !rebuild -> keep(null, held = true)
-                    else -> {
-                        gone++
-                        removed.add(SyncEntry(index, entry, null, path, item.getLong("size"), item.getLong("modified"), taken))
-                    }
+                // a different file under a deleted original's name is not an edit of it
+                val changed = !inPlace[position] && binned == null && moved == null && !item.optBoolean("orphan") &&
+                    File(path).isFile && File(path).parent in dirs && path !in claimed
+                val binnedEdit = bin.firstOrNull { it.originalPath == path && File(it.binPath).isFile }
+                val at = if (inPlace[position] || changed) path else moved ?: path
+                val original = when {
+                    inPlace[position] || changed || moved != null -> File(at)
+                    binned != null -> File(binned.binPath)
+                    binnedEdit != null && !item.optBoolean("orphan") -> File(binnedEdit.binPath)
+                    else -> null
                 }
+                if (original != null) claimed.add(at)
+                val edited = inPlace[position] || moved != null
+                val redated = edited && overrides[at]?.let { it / 1000 != taken / 1000 } == true
+                val newer = changed || redated
+                val date = if (newer) overrides[at] ?: now[at]?.takenMillis ?: File(at).lastModified() else taken
+                val size = if (newer) File(at).length() else item.getLong("size")
+                val modified = if (newer) File(at).lastModified() else item.getLong("modified")
+                fun entryFor(source: File?, isExcluded: Boolean = false) =
+                    SyncEntry(index, entry, source, at, size, modified, date, isExcluded, original == null)
+                when {
+                    item.optBoolean("excluded") -> {
+                        if (entry in stored) removed++
+                        if (original != null) excluded.add(entryFor(null, true))
+                    }
+                    item.optBoolean("pending") -> if (original != null) {
+                        added++
+                        kept.add(entryFor(original))
+                    }
+                    // nothing left to write it from: the original is gone and so is the old file
+                    rebuild -> if (original != null) kept.add(entryFor(original))
+                    entry !in stored -> lost.add(entryFor(original))
+                    newer -> {
+                        replaced++
+                        kept.add(entryFor(File(at)))
+                    }
+                    else -> kept.add(entryFor(null))
+                }
+                Unit
             }
             now.values.filter { it.path !in claimed && File(it.path).isFile }.forEach { fresh ->
                 val source = File(fresh.path)
@@ -237,21 +286,22 @@ object BackupSync {
                 kept.add(SyncEntry(index, entry, source, fresh.path, source.length(), source.lastModified(), fresh.takenMillis))
                 added++
             }
-            // emptied, vanished, or many lost at once
-            if (gone > 0 && (gone == items.size || dirs.none { File(it).isDirectory } || (gone >= 5 && gone * 5 > items.size))) risky = true
         }
-        return SyncPlan(file, record, kept, removed, added, replaced, risky, record.toString())
+        return SyncPlan(file, record, kept, excluded, lost, added, replaced, removed, record.toString())
     }
 
     /** Writes the result. Returns false when nothing in the file needed to change. */
-    fun apply(context: Context, plan: SyncPlan, keepRemoved: Boolean, checkCancelled: () -> Unit, onProgress: (Int, Int) -> Unit): Boolean = synchronized(syncLock) {
+    fun apply(context: Context, plan: SyncPlan, recover: Boolean, checkCancelled: () -> Unit, onProgress: (Int, Int) -> Unit): Boolean = synchronized(syncLock) {
         if (record(context, plan.file).toString() != plan.before) throw IOException("The back-up has just changed. Sync again")
         val old = plan.file.takeIf { it.isFile }
         // a rebuild has no old copy to keep
-        val entries = if (keepRemoved && old != null) plan.kept + plan.removed.map {
+        val recoverable = plan.lost.filter { it.source != null }
+        val entries = if (recover) plan.kept + recoverable else plan.kept
+        // lost items left out are not added back by later syncs
+        val excluded = if (recover) plan.excluded else plan.excluded + recoverable.map {
             SyncEntry(it.folder, it.entry, null, it.path, it.size, it.modified, it.taken, true)
-        } else plan.kept
-        val changed = old == null || plan.added > 0 || plan.replaced > 0 || (!keepRemoved && plan.removed.isNotEmpty())
+        }
+        val changed = old == null || plan.added > 0 || plan.replaced > 0 || plan.removed > 0 || plan.lost.isNotEmpty()
         val names = plan.record.getJSONArray("folders").objects().map { it.getString("name") }
         if (changed) {
             val password = password(context, plan.file)
@@ -301,8 +351,11 @@ object BackupSync {
         }
         plan.record.getJSONArray("folders").objects().forEachIndexed { index, folder ->
             val items = JSONArray()
-            entries.filter { it.folder == index }.forEach {
-                items.put(JSONObject().put("path", it.path).put("entry", it.entry).put("size", it.size).put("modified", it.modified).put("taken", it.taken).put("held", it.held))
+            (entries + excluded).filter { it.folder == index }.forEach {
+                items.put(
+                    JSONObject().put("path", it.path).put("entry", it.entry).put("size", it.size).put("modified", it.modified)
+                        .put("taken", it.taken).put("excluded", it.excluded).put("orphan", it.orphan),
+                )
             }
             folder.put("items", items)
         }

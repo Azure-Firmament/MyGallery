@@ -472,6 +472,7 @@ private fun GalleryApp() {
     var backupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var restoring by remember { mutableStateOf(false) }
     var syncTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
+    var syncQueue by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     // ask about anything automatic sync had to leave for the user
     LaunchedEffect(photos.isNotEmpty()) {
         if (photos.isEmpty()) return@LaunchedEffect
@@ -1249,6 +1250,16 @@ private fun GalleryApp() {
                                 batchItems = photosForPage.filter { it.id in selectedPhotos }
                                 sheet = null
                             })
+                            val chosenPaths = photosForPage.filter { it.id in selectedPhotos && !it.isTrashed }.map { it.path }.toSet()
+                            val (stored, takenOut) = remember(chosenPaths) { BackupSync.tracked(context, chosenPaths) }
+                            fun changeBackup(excluded: Boolean) {
+                                syncQueue = BackupSync.setExcluded(context, chosenPaths, excluded)
+                                syncTargets = syncQueue.take(1)
+                                sheet = null
+                                clearSelection()
+                            }
+                            if (stored) SheetRow("Remove from back-up", onClick = { changeBackup(true) })
+                            if (takenOut) SheetRow("Add back to back-up", onClick = { changeBackup(false) })
                             if (selectedPhotos.size == 1) SheetRow("Set as wallpaper", onClick = { setWallpaper(context, photosForPage.firstOrNull { it.id in selectedPhotos }); sheet = null })
                         }
                         "details" -> {
@@ -1532,7 +1543,12 @@ private fun GalleryApp() {
         backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
         SyncFlow(syncTargets, backupColors, input = { backup ->
             BackupAuto.input(backup, photos, repository.scanBin(), metaOverrides)
-        }, toast = ::showToast, onClose = { syncTargets = emptyList(); clearSelection() })
+        }, toast = ::showToast, onClose = {
+            // an item can be in more than one back-up: update them one after another
+            syncQueue = syncQueue.drop(1)
+            syncTargets = syncQueue.take(1)
+            clearSelection()
+        })
         RestoreFlow(restoring, backupColors, ::showToast, onClose = { restoring = false }) { result ->
             restoring = false
             metaOverrides = metaOverrides + result.takenDates

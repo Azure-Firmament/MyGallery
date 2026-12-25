@@ -1,6 +1,7 @@
 package com.mygallery.offline.data
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.os.StatFs
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -36,7 +37,7 @@ class BinFile(val originalPath: String, val binPath: String)
  */
 class SyncEntry(
     val folder: Int, val entry: String, val source: File?, val path: String, val size: Long, val modified: Long,
-    val taken: Long, val excluded: Boolean = false, val orphan: Boolean = false,
+    val taken: Long, val excluded: Boolean = false, val orphan: Boolean = false, val dismissed: Boolean = false,
 )
 
 class SyncPlan(
@@ -50,15 +51,17 @@ class SyncPlan(
     val replaced: Int,
     val removed: Int,
     val before: String,
+    /** Originals that have been deleted since, still held by the file. */
+    val deleted: List<SyncEntry>,
 ) {
-    val needsConfirmation get() = lost.isNotEmpty()
+    val needsConfirmation get() = lost.isNotEmpty() || deleted.isNotEmpty()
 }
 
 /** One-way sync, album > back-up. */
 object BackupSync {
     /** Guards read-change-write of the list; [syncLock] lets only one file be rewritten at a time. */
     internal val storeLock = Any()
-    private val syncLock = Any()
+    internal val syncLock = Any()
 
     /** Marks a back-up that needs the user. A finished sync clears it. */
     fun flag(context: Context, file: File) = synchronized(storeLock) {
@@ -74,13 +77,13 @@ object BackupSync {
 
     private fun store(context: Context) = AtomicFile(File(context.filesDir, "backups.json"))
 
-    private fun records(context: Context): JSONArray {
+    internal fun records(context: Context): JSONArray {
         val store = store(context)
         if (!store.baseFile.exists()) return JSONArray()
         return runCatching { JSONArray(String(store.readFully())) }.getOrDefault(JSONArray())
     }
 
-    private fun write(context: Context, all: JSONArray) {
+    internal fun write(context: Context, all: JSONArray) {
         val store = store(context)
         val stream = store.startWrite()
         try {
@@ -95,12 +98,13 @@ object BackupSync {
     private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
     private fun JSONArray.strings() = List(length()) { getString(it) }
 
-    private fun record(context: Context, file: File): JSONObject =
+    internal fun record(context: Context, file: File): JSONObject =
         records(context).objects().firstOrNull { it.getString("file") == file.absolutePath }
             ?: throw IOException("This back-up is no longer linked")
 
     fun linked(context: Context): List<LinkedBackup> = records(context).objects().map { record ->
-        LinkedBackup(File(record.getString("file")), record.getJSONArray("folders").objects().map { it.getJSONArray("albumFolders").strings() })
+        val active = record.getJSONArray("folders").objects().filter { !it.optBoolean("stopped") }
+        LinkedBackup(File(record.getString("file")), active.map { it.getJSONArray("albumFolders").strings() })
     }
 
     /**
@@ -170,7 +174,9 @@ object BackupSync {
     /** Which of [paths] are stored in a back-up, and which have been taken out of one. */
     fun tracked(context: Context, paths: Set<String>): Pair<Boolean, Boolean> {
         val found = records(context).objects()
-            .flatMap { record -> record.getJSONArray("folders").objects().flatMap { it.getJSONArray("items").objects() } }
+            .flatMap { record ->
+                record.getJSONArray("folders").objects().filter { !it.optBoolean("stopped") }.flatMap { it.getJSONArray("items").objects() }
+            }
             .filter { it.getString("path") in paths }
         return found.any { !it.optBoolean("excluded") } to found.any { it.optBoolean("excluded") }
     }
@@ -180,7 +186,7 @@ object BackupSync {
         val all = records(context)
         val touched = HashSet<String>()
         all.objects().forEach { record ->
-            record.getJSONArray("folders").objects().forEach { folder ->
+            record.getJSONArray("folders").objects().filter { !it.optBoolean("stopped") }.forEach { folder ->
                 folder.getJSONArray("items").objects().forEach { item ->
                     if (item.getString("path") in paths && item.optBoolean("excluded") != excluded) {
                         item.put("excluded", excluded).put("pending", !excluded)
@@ -206,6 +212,7 @@ object BackupSync {
         bin: List<BinFile>,
         overrides: Map<String, Long>,
         rebuild: Boolean,
+        elsewhere: Set<Pair<Long, Long>>,
     ): SyncPlan {
         val record = record(context, file)
         val folders = record.getJSONArray("folders").objects()
@@ -218,10 +225,25 @@ object BackupSync {
         var added = 0
         var replaced = 0
         var removed = 0
+        val deleted = ArrayList<SyncEntry>()
+        // [current] has no list for folders whose syncing was stopped
+        var live = 0
         folders.forEachIndexed { index, folder ->
             val name = folder.getString("name")
-            val dirs = folderDirs[index].toSet()
-            val now = current[index].associateBy { it.path }
+            if (folder.optBoolean("stopped")) {
+                folder.getJSONArray("items").objects().forEach { item ->
+                    val off = item.optBoolean("excluded")
+                    val frozen = SyncEntry(
+                        index, item.getString("entry"), null, item.getString("path"), item.getLong("size"),
+                        item.getLong("modified"), item.getLong("taken"), off,
+                    )
+                    if (off) excluded.add(frozen) else if (frozen.entry in stored) kept.add(frozen)
+                }
+                return@forEachIndexed
+            }
+            val dirs = folderDirs[live].toSet()
+            val now = current[live].associateBy { it.path }
+            live++
             val items = folder.getJSONArray("items").objects()
             val claimed = HashSet<String>()
             fun same(path: String, item: JSONObject) =
@@ -257,7 +279,10 @@ object BackupSync {
                 val size = if (newer) File(at).length() else item.getLong("size")
                 val modified = if (newer) File(at).lastModified() else item.getLong("modified")
                 fun entryFor(source: File?, isExcluded: Boolean = false) =
-                    SyncEntry(index, entry, source, at, size, modified, date, isExcluded, original == null)
+                    SyncEntry(
+                        index, entry, source, at, size, modified, date, isExcluded, original == null,
+                        original == null && item.optBoolean("dismissed"),
+                    )
                 when {
                     item.optBoolean("excluded") -> {
                         if (entry in stored) removed++
@@ -274,7 +299,12 @@ object BackupSync {
                         replaced++
                         kept.add(entryFor(File(at)))
                     }
-                    else -> kept.add(entryFor(null))
+                    else -> {
+                        val held = entryFor(null)
+                        kept.add(held)
+                        // moved to another album is not deleted
+                        if (held.orphan && !held.dismissed && (held.size to held.modified) !in elsewhere) deleted.add(held)
+                    }
                 }
                 Unit
             }
@@ -287,11 +317,11 @@ object BackupSync {
                 added++
             }
         }
-        return SyncPlan(file, record, kept, excluded, lost, added, replaced, removed, record.toString())
+        return SyncPlan(file, record, kept, excluded, lost, added, replaced, removed, record.toString(), deleted)
     }
 
     /** Writes the result. Returns false when nothing in the file needed to change. */
-    fun apply(context: Context, plan: SyncPlan, recover: Boolean, checkCancelled: () -> Unit, onProgress: (Int, Int) -> Unit): Boolean = synchronized(syncLock) {
+    fun apply(context: Context, plan: SyncPlan, recover: Boolean, originals: Boolean?, checkCancelled: () -> Unit, onProgress: (Int, Int) -> Unit): Boolean = synchronized(syncLock) {
         if (record(context, plan.file).toString() != plan.before) throw IOException("The back-up has just changed. Sync again")
         val old = plan.file.takeIf { it.isFile }
         // a rebuild has no old copy to keep
@@ -349,12 +379,21 @@ object BackupSync {
                 partial.delete()
             }
         }
+        // true brings deleted originals back, false stops asking about them, null asks again later
+        val restored = HashMap<String, SyncEntry>()
+        if (originals == true && plan.deleted.isNotEmpty()) recoverOriginals(context, plan, restored, checkCancelled)
+        val asked = if (originals == false) plan.deleted.map { it.entry }.toSet() else emptySet()
+        val written = (entries + excluded).map {
+            restored[it.entry] ?: if (it.entry !in asked) it else SyncEntry(
+                it.folder, it.entry, null, it.path, it.size, it.modified, it.taken, it.excluded, it.orphan, true,
+            )
+        }
         plan.record.getJSONArray("folders").objects().forEachIndexed { index, folder ->
             val items = JSONArray()
-            (entries + excluded).filter { it.folder == index }.forEach {
+            written.filter { it.folder == index }.forEach {
                 items.put(
                     JSONObject().put("path", it.path).put("entry", it.entry).put("size", it.size).put("modified", it.modified)
-                        .put("taken", it.taken).put("excluded", it.excluded).put("orphan", it.orphan),
+                        .put("taken", it.taken).put("excluded", it.excluded).put("orphan", it.orphan).put("dismissed", it.dismissed),
                 )
             }
             folder.put("items", items)
@@ -364,6 +403,41 @@ object BackupSync {
             val all = records(context).objects().map { if (it.getString("file") == plan.file.absolutePath) plan.record else it }
             write(context, JSONArray(all))
         }
-        changed
+        changed || restored.isNotEmpty()
+    }
+
+    /** Extracts deleted originals to where they were, never over another file. */
+    private fun recoverOriginals(context: Context, plan: SyncPlan, restored: HashMap<String, SyncEntry>, checkCancelled: () -> Unit) {
+        val targets = ArrayList<Pair<SyncEntry, File>>()
+        ZipFile(plan.file, password(context, plan.file).toCharArray()).use { zip ->
+            plan.deleted.forEach { item ->
+                checkCancelled()
+                val header = zip.getFileHeader(item.entry) ?: return@forEach
+                val wanted = File(item.path)
+                val directory = wanted.parentFile ?: return@forEach
+                if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Couldn't recreate ${directory.name}")
+                var target = wanted
+                var copy = 1
+                while (target.exists()) {
+                    target = File(directory, "${wanted.nameWithoutExtension} (${copy++}).${wanted.extension}")
+                }
+                var complete = false
+                try {
+                    zip.getInputStream(header).use { input -> target.outputStream().use { input.copyTo(it) } }
+                    complete = true
+                } finally {
+                    if (!complete) target.delete()
+                }
+                target.setLastModified(item.modified)
+                targets.add(item to target)
+            }
+        }
+        val dates = targets.filter { (item, file) -> item.taken != item.modified && !BackupArchive.holdsDate(file, item.taken) }
+            .associate { (item, file) -> file.absolutePath to item.taken }
+        if (dates.isNotEmpty()) MetaDateStore.setAll(context, dates)
+        targets.forEach { (item, file) ->
+            restored[item.entry] = SyncEntry(item.folder, item.entry, null, file.absolutePath, file.length(), file.lastModified(), item.taken)
+        }
+        MediaScannerConnection.scanFile(context, targets.map { it.second.absolutePath }.toTypedArray(), null, null)
     }
 }

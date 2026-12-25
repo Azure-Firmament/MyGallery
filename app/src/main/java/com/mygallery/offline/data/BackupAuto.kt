@@ -15,7 +15,11 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /** What the device holds now for one back-up: per folder, its directories and files. */
-class SyncInput(val dirs: List<List<String>>, val files: List<List<SyncFile>>, val bin: List<BinFile>, val overrides: Map<String, Long>)
+class SyncInput(
+    val dirs: List<List<String>>, val files: List<List<SyncFile>>, val bin: List<BinFile>, val overrides: Map<String, Long>,
+    /** Size and modified time of every file outside Bin, to tell a moved file from a deleted one. */
+    val elsewhere: Set<Pair<Long, Long>>,
+)
 
 /** Automatic sync. Missing items and missing files wait for the user. */
 object BackupAuto {
@@ -52,7 +56,8 @@ object BackupAuto {
             photos.filter { !it.isTrashed && it.albumPath in wanted }
                 .map { SyncFile(it.path, overrides[it.path] ?: it.metaDateMillis.takeIf { date -> date > 0L } ?: it.modifiedAtMillis) }
         }
-        return SyncInput(dirs, files, bin.mapNotNull { item -> item.originalPath?.let { BinFile(it, item.path) } }, overrides)
+        val elsewhere = photos.filter { !it.isTrashed }.map { it.sizeBytes to it.modifiedAtMillis }.toSet()
+        return SyncInput(dirs, files, bin.mapNotNull { item -> item.originalPath?.let { BinFile(it, item.path) } }, overrides, elsewhere)
     }
 }
 
@@ -73,9 +78,13 @@ class BackupSyncWorker(context: Context, parameters: WorkerParameters) : Corouti
                         BackupSync.flag(context, backup.file)
                     } else {
                         val now = BackupAuto.input(backup, photos, bin, overrides)
-                        val plan = BackupSync.plan(context, backup.file, now.files, now.dirs, now.bin, now.overrides, false)
-                        if (plan.needsConfirmation) BackupSync.flag(context, backup.file)
-                        else BackupSync.apply(context, plan, false, { if (isStopped) throw CancellationException() }) { _, _ -> }
+                        val plan = BackupSync.plan(context, backup.file, now.files, now.dirs, now.bin, now.overrides, false, now.elsewhere)
+                        if (plan.lost.isNotEmpty()) BackupSync.flag(context, backup.file)
+                        else {
+                            BackupSync.apply(context, plan, false, null, { if (isStopped) throw CancellationException() }) { _, _ -> }
+                            // new files are synced; the question about deleted ones waits
+                            if (plan.deleted.isNotEmpty()) BackupSync.flag(context, backup.file)
+                        }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled

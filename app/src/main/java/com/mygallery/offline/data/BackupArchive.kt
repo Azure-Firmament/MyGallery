@@ -244,7 +244,7 @@ object BackupArchive {
     }
 
     /** The app's own list of back-ups, used later for restore and sync. */
-    private fun remember(context: Context, file: File, password: String, folders: JSONArray) {
+    private fun remember(context: Context, file: File, password: String, folders: JSONArray): Unit = synchronized(BackupSync.storeLock) {
         val store = AtomicFile(File(context.filesDir, "backups.json"))
         val old = if (store.baseFile.exists()) runCatching { JSONArray(String(store.readFully())) }.getOrNull() else null
         val all = JSONArray()

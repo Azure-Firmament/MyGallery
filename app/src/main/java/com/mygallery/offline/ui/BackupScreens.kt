@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -218,6 +220,10 @@ fun FolderPicker(
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var createError by remember { mutableStateOf<String?>(null) }
+    // nothing is typed on this screen: drop the keyboard left over from the page before
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { focus.clearFocus(); keyboard?.hide() }
     LaunchedEffect(Unit) { drives = withContext(Dispatchers.IO) { volumes(context) } }
     LaunchedEffect(current) {
         val dir = current ?: return@LaunchedEffect

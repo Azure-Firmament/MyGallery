@@ -6,7 +6,7 @@ import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
 
-enum class IssueKind { ORIGINAL_DELETED, REMOVED_FROM_FILE, NOT_IN_BACKUP, PAUSED, FILE_MISSING }
+enum class IssueKind { ORIGINAL_DELETED, REMOVED_FROM_FILE, NOT_IN_BACKUP, LEFT_OUT, PAUSED, FILE_MISSING }
 
 /** One difference between an album and its back-up. [key] is the entry or, for new items, the path. */
 class BackupIssue(
@@ -57,6 +57,8 @@ object BackupIssues {
             plan.lost.forEach {
                 add(IssueKind.REMOVED_FROM_FILE, it, it.entry, if (it.source != null) "Missing from back-up" else "Gone from back-up and phone", it.source != null)
             }
+            plan.excluded.filter { !it.dismissed && !folders[it.folder].optBoolean("stopped") }
+                .forEach { add(IssueKind.LEFT_OUT, it, it.entry, "Removed from back-up") }
             plan.kept.filter { it.entry !in known }.forEach { add(IssueKind.NOT_IN_BACKUP, it, it.path, "Not backed up yet") }
         }
         return found
@@ -78,7 +80,14 @@ object BackupIssues {
             val originals = keys(IssueKind.ORIGINAL_DELETED)
             val copies = keys(IssueKind.REMOVED_FROM_FILE)
             val fresh = keys(IssueKind.NOT_IN_BACKUP)
-            if (originals.isEmpty() && copies.isEmpty() && fresh.isEmpty()) return@forEach
+            val back = keys(IssueKind.LEFT_OUT)
+            if (originals.isEmpty() && copies.isEmpty() && fresh.isEmpty() && back.isEmpty()) return@forEach
+            if (back.isNotEmpty()) change(context, file) { record ->
+                record.getJSONArray("folders").objects().forEach { folder ->
+                    folder.getJSONArray("items").objects().filter { it.getString("entry") in back }
+                        .forEach { it.put("excluded", false).put("pending", true) }
+                }
+            }
             val plan = planFor(context, file, photos, bin, overrides) ?: return@forEach
             val known = plan.record.getJSONArray("folders").objects()
                 .flatMap { it.getJSONArray("items").objects().map { item -> item.getString("entry") } }.toSet()
@@ -86,7 +95,7 @@ object BackupIssues {
             val kept = plan.kept.filter { it.entry in known || it.path in fresh }
             val part = SyncPlan(
                 file, plan.record, kept + again, plan.excluded, emptyList(),
-                again.size + kept.count { it.entry !in known }, plan.replaced, plan.removed, plan.before,
+                again.size + kept.count { it.entry !in known || it.entry in back }, plan.replaced, plan.removed, plan.before,
                 plan.deleted.filter { it.entry in originals },
                 plan.lost.filter { lost -> again.none { it.entry == lost.entry } },
             )
@@ -132,14 +141,15 @@ object BackupIssues {
                     items.put(
                         JSONObject().put("path", issue.key).put("entry", "${folder.getString("name")}/$token.${source.extension}")
                             .put("size", source.length()).put("modified", source.lastModified())
-                            .put("taken", source.lastModified()).put("excluded", true),
+                            .put("taken", source.lastModified()).put("excluded", true).put("dismissed", true),
                     )
                 } else {
                     val rest = JSONArray()
+                    // "left out" entries are already excluded; only the suggestion goes
                     items.objects().forEach { item ->
                         if (item.getString("entry") != issue.key) rest.put(item)
-                        else if (issue.kind == IssueKind.ORIGINAL_DELETED) rest.put(item.put("dismissed", true))
-                        else if (File(item.getString("path")).isFile) rest.put(item.put("excluded", true))
+                        else if (issue.kind == IssueKind.ORIGINAL_DELETED || issue.kind == IssueKind.LEFT_OUT) rest.put(item.put("dismissed", true))
+                        else if (File(item.getString("path")).isFile) rest.put(item.put("excluded", true).put("dismissed", true))
                     }
                     folder.put("items", rest)
                 }

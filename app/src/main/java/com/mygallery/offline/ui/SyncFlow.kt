@@ -45,11 +45,11 @@ fun SyncFlow(
         onClose()
     }
 
-    suspend fun commit(ready: SyncPlan, keepRemoved: Boolean) {
+    suspend fun commit(ready: SyncPlan, recover: Boolean) {
         progress = 0 to ready.kept.size
         try {
             val changed = withContext(Dispatchers.IO) {
-                BackupSync.apply(context, ready, keepRemoved, { ensureActive() }) { done, total -> progress = done to total }
+                BackupSync.apply(context, ready, recover, { ensureActive() }) { done, total -> progress = done to total }
             }
             toast(if (changed) "Back-up synced" else "Already up to date")
             onClose()
@@ -100,7 +100,7 @@ fun SyncFlow(
     if (backup != null && missing && !locating) AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Back-up file not found") },
-        text = { Text("${backup.file.name} has been moved or deleted. Recreating it writes a new file in the old place.") },
+        text = { Text("${backup.file.name} has been moved or deleted. Recreating writes a new file from the originals still on this phone; copies of deleted originals are lost.") },
         confirmButton = {
             Row {
                 TextButton(onClick = { locating = true }) { Text("Locate") }
@@ -125,15 +125,25 @@ fun SyncFlow(
     val ready = plan
     if (ready != null) AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Remove from back-up?") },
+        title = { Text("Missing from back-up") },
         text = {
-            val count = ready.removed.size
-            Text("$count ${if (count == 1) "item is" else "items are"} no longer in the album. Remove ${if (count == 1) "it" else "them"} from the back-up too?")
+            val count = ready.lost.size
+            val beyond = ready.lost.count { it.source == null }
+            val recoverable = count - beyond
+            Text(
+                "$count ${if (count == 1) "item was" else "items were"} removed from the file outside MyGallery. " +
+                    (if (recoverable > 0) "Recover $recoverable from the originals?" else "") +
+                    (if (beyond > 0) " $beyond can't be recovered, as the original is gone." else ""),
+            )
         },
         confirmButton = {
             Row {
-                TextButton(onClick = { plan = null; step { commit(ready, false) } }) { Text("Remove") }
-                TextButton(onClick = { plan = null; step { commit(ready, true) } }) { Text("Keep") }
+                if (ready.lost.any { it.source != null }) {
+                    TextButton(onClick = { plan = null; step { commit(ready, true) } }) { Text("Recover") }
+                    TextButton(onClick = { plan = null; step { commit(ready, false) } }) { Text("Leave out") }
+                } else {
+                    TextButton(onClick = { plan = null; step { commit(ready, false) } }) { Text("OK") }
+                }
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },

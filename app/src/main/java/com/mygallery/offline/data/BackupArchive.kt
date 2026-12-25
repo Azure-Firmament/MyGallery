@@ -174,11 +174,13 @@ object BackupArchive {
         var complete = false
         try {
             ZipFile(file, password.toCharArray()).use { zip ->
-                val headers = contents.items.map { zip.getFileHeader(it.entry) ?: throw IOException("This back-up is damaged") }
+                // copies deleted by hand are still listed in the manifest: skip them
+                val items = contents.items.filter { zip.getFileHeader(it.entry) != null }
+                val headers = items.map { zip.getFileHeader(it.entry) }
                 if (StatFs(parent.path).availableBytes < headers.sumOf { it.uncompressedSize } + 1_048_576L) throw IOException("Not enough free space")
                 targets.values.forEach { if (it.mkdir()) created.add(it) else throw IOException("Couldn't create “${it.name}”") }
                 val buffer = ByteArray(1 shl 16)
-                contents.items.forEachIndexed { index, item ->
+                items.forEachIndexed { index, item ->
                     checkCancelled()
                     val output = File(targets.getValue(item.folder), item.entry.substringAfterLast('/'))
                     zip.getInputStream(headers[index]).use { input ->
@@ -193,7 +195,7 @@ object BackupArchive {
                     }
                     output.setLastModified(item.modified)
                     restored.add(item to output)
-                    onProgress(index + 1, contents.items.size)
+                    onProgress(index + 1, items.size)
                 }
             }
             complete = true

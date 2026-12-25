@@ -106,7 +106,7 @@ object BackupAuto {
         return SyncInput(dirs, files, bin.mapNotNull { item -> item.originalPath?.let { BinFile(it, item.path) } }, overrides, elsewhere)
     }
 
-    private fun syncAll(context: Context, isStopped: () -> Boolean) {
+    private suspend fun syncAll(context: Context, isStopped: () -> Boolean) {
         val repository = GalleryRepository(context)
         // without full access everything would look deleted
         if (BackupSync.linked(context).isEmpty() || repository.storageAccess() != StorageAccess.ALL_FILES) return
@@ -124,7 +124,7 @@ object BackupAuto {
                         val plan = BackupSync.plan(context, backup.file, now.files, now.dirs, now.bin, now.overrides, false, now.elsewhere)
                         if (plan.lost.isNotEmpty()) BackupSync.flag(context, backup.file)
                         else {
-                            BackupSync.apply(context, plan, false, null, { if (isStopped) throw CancellationException() }) { _, _ -> }
+                            BackupSync.apply(context, plan, false, null, { if (isStopped()) throw CancellationException() }) { _, _ -> }
                             // new files are synced; the question about deleted ones waits
                             if (plan.deleted.isNotEmpty()) BackupSync.flag(context, backup.file)
                         }

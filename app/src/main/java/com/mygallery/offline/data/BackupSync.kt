@@ -193,6 +193,7 @@ object BackupSync {
                 folder.getJSONArray("items").objects().forEach { item ->
                     if (item.getString("path") in paths && item.optBoolean("excluded") != excluded) {
                         item.put("excluded", excluded).put("pending", !excluded)
+                        item.remove("dismissed")
                         touched.add(record.getString("file"))
                     }
                 }
@@ -284,7 +285,7 @@ object BackupSync {
                 fun entryFor(source: File?, isExcluded: Boolean = false) =
                     SyncEntry(
                         index, entry, source, at, size, modified, date, isExcluded, original == null,
-                        original == null && item.optBoolean("dismissed"),
+                        (original == null || isExcluded) && item.optBoolean("dismissed"),
                     )
                 when {
                     item.optBoolean("excluded") -> {

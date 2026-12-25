@@ -70,6 +70,7 @@ fun IssuesScreen(
                                         when (issue.kind) {
                                             IssueKind.PAUSED -> "Reconnect"
                                             IssueKind.NOT_IN_BACKUP -> "Back up"
+                                            IssueKind.LEFT_OUT -> "Add back"
                                             else -> "Recover"
                                         },
                                     ) { onResolve(listOf(issue)) }

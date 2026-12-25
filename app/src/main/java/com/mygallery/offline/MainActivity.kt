@@ -813,6 +813,12 @@ private fun GalleryApp() {
         }
     }
     fun clearSelection() { selectedPhotos.clear(); selectedAlbums.clear(); selectMode = false }
+    // Remove from / Add back to back-up, from any More menu
+    fun changeBackup(paths: Set<String>, excluded: Boolean) {
+        syncQueue = BackupSync.setExcluded(context, paths, excluded)
+        syncTargets = syncQueue.take(1)
+        sheet = null
+    }
     fun doRefresh() { refreshTick++ }
     fun commitPhotoMutation(items: List<PhotoItem>, fromBin: Boolean) {
         val ids = items.map { it.id }.toSet()
@@ -1269,16 +1275,10 @@ private fun GalleryApp() {
                                 batchItems = photosForPage.filter { it.id in selectedPhotos }
                                 sheet = null
                             })
-                            val chosenPaths = photosForPage.filter { it.id in selectedPhotos && !it.isTrashed }.map { it.path }.toSet()
-                            val (stored, takenOut) = remember(chosenPaths) { BackupSync.tracked(context, chosenPaths) }
-                            fun changeBackup(excluded: Boolean) {
-                                syncQueue = BackupSync.setExcluded(context, chosenPaths, excluded)
-                                syncTargets = syncQueue.take(1)
-                                sheet = null
+                            BackupRows(photosForPage.filter { it.id in selectedPhotos && !it.isTrashed }.map { it.path }.toSet()) { paths, excluded ->
+                                changeBackup(paths, excluded)
                                 clearSelection()
                             }
-                            if (stored) SheetRow("Remove from back-up", onClick = { changeBackup(true) })
-                            if (takenOut) SheetRow("Add back to back-up", onClick = { changeBackup(false) })
                             if (selectedPhotos.size == 1) SheetRow("Set as wallpaper", onClick = { setWallpaper(context, photosForPage.firstOrNull { it.id in selectedPhotos }); sheet = null })
                         }
                         "details" -> {
@@ -1303,6 +1303,7 @@ private fun GalleryApp() {
                             if (linkedBackups.isNotEmpty()) SheetRow("Sync back-up now", onClick = {
                                 syncTargets = linkedBackups
                                 sheet = null
+                                clearSelection()
                             })
                             fun newBackup() {
                                 val chosen = selectedAlbumEntries.filter { it.photos.isNotEmpty() }
@@ -1373,6 +1374,7 @@ private fun GalleryApp() {
                                 moveReturnPage = page; moveFromViewer = selectMode; page = Page.MOVE_COPY; sheet = null; peek.clear()
                             })
                             SheetRow("Rename", onClick = { textInput = held?.displayName.orEmpty(); dialog = "rename_viewer"; sheet = null })
+                            BackupRows(setOfNotNull(held?.takeIf { !it.isTrashed }?.path)) { paths, excluded -> changeBackup(paths, excluded); peek.clear() }
                             SheetRow("Set as wallpaper", onClick = { setWallpaper(context, held); sheet = null })
                             SheetRow("Google Lens", onClick = { openLens(context, held, ::showToast); sheet = null })
                         }
@@ -1382,6 +1384,7 @@ private fun GalleryApp() {
                                 moveReturnPage = page; moveFromViewer = true; page = Page.MOVE_COPY; sheet = null
                             })
                             SheetRow("Rename", onClick = { textInput = viewerItems.getOrNull(viewerIndex)?.displayName.orEmpty(); dialog = "rename_viewer"; sheet = null })
+                            BackupRows(setOfNotNull(viewerItems.getOrNull(viewerIndex)?.takeIf { !it.isTrashed }?.path)) { paths, excluded -> changeBackup(paths, excluded) }
                             SheetRow("Set as wallpaper", onClick = { setWallpaper(context, viewerItems.getOrNull(viewerIndex)); sheet = null })
                             SheetRow("Google Lens", onClick = { openLens(context, viewerItems.getOrNull(viewerIndex), ::showToast); sheet = null })
                         }
@@ -1611,7 +1614,6 @@ private fun GalleryApp() {
             // an item can be in more than one back-up: update them one after another
             syncQueue = syncQueue.drop(1)
             syncTargets = syncQueue.take(1)
-            clearSelection()
             // recovered originals need to show up, with their dates
             metaOverrides = com.mygallery.offline.data.MetaDateStore.load(context)
             doRefresh()
@@ -3025,6 +3027,14 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
         }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) { Text("Storage", color = textColor); Text("All media stays on this device. No cloud, no account.", color = muted, fontSize = 13.sp) }
     }
+}
+
+@Composable
+private fun BackupRows(paths: Set<String>, onChange: (Set<String>, Boolean) -> Unit) {
+    val context = LocalContext.current
+    val (stored, takenOut) = remember(paths) { BackupSync.tracked(context, paths) }
+    if (stored) SheetRow("Remove from back-up", onClick = { onChange(paths, true) })
+    if (takenOut) SheetRow("Add back to back-up", onClick = { onChange(paths, false) })
 }
 
 @Composable

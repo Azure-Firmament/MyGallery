@@ -340,13 +340,14 @@ fun FolderPicker(
 }
 
 @Composable
-fun BackupProgress(done: Int, total: Int, colors: BackupColors, verb: String = "Backing up", onCancel: () -> Unit) {
+fun BackupProgress(done: Int, total: Int, colors: BackupColors, verb: String = "Backing up", fraction: Float? = null, onCancel: () -> Unit) {
     BackHandler { }
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
     Column(Modifier.screen(colors), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator(color = colors.accent)
         Text("$verb $done of $total", color = colors.text, fontSize = 16.sp, modifier = Modifier.padding(vertical = 16.dp))
+        if (fraction != null) Text("${(fraction.coerceIn(0f, 1f) * 100).toInt()}%", color = colors.text, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
         TextButton(onClick = onCancel) { Text("Cancel", color = colors.accent) }
     }
 }

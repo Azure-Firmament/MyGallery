@@ -1,5 +1,7 @@
 package com.mygallery.offline.data
 
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import android.Manifest
 import android.content.ContentResolver
 import android.content.ContentUris
@@ -333,13 +335,19 @@ class GalleryRepository(private val context: Context) {
         photos: List<PhotoItem>,
         destinationAlbumPath: String,
         copy: Boolean,
+        /** Reports items finished, bytes copied and bytes in all. */
+        onProgress: (Int, Long, Long) -> Unit = { _, _, _ -> },
     ): List<PhotoItem> = withContext(Dispatchers.IO) {
         requireFullFileAccess(if (copy) "Copying photos" else "Moving photos")
         val destination = safeAlbumDestination(destinationAlbumPath)
         destination.mkdirsOrThrow()
         if (!destination.isDirectory) throw IOException("Destination is not a folder: ${destination.path}")
         val results = mutableListOf<PhotoItem>()
+        val totalBytes = photos.sumOf { File(it.path).length() }
+        var doneBytes = 0L
         photos.forEach { photo ->
+            coroutineContext.ensureActive()
+            onProgress(results.size, doneBytes, totalBytes)
             if (photo.isTrashed) throw IllegalArgumentException("Restore Bin items before moving or copying them.")
             val source = File(photo.path)
             if (!source.isFile) throw IOException("Photo no longer exists: ${photo.path}")
@@ -348,15 +356,22 @@ class GalleryRepository(private val context: Context) {
             }
             val target = if (copy) availableCopyDestination(destination, source) else File(destination, source.name)
             if (!copy) ensureNameAvailable(target, null)
+            val size = source.length()
+            val onBytes = { copied: Long ->
+                coroutineContext.ensureActive()
+                onProgress(results.size, doneBytes + copied, totalBytes)
+            }
             if (copy) {
-                source.copyTo(target, overwrite = false)
+                if (target.exists()) throw IOException("That name is already used")
+                copyBytes(source, target, onBytes)
                 scanMedia(target)
             } else {
-                moveFile(source, target)
+                moveFile(source, target, onBytes)
                 updateMedia(source.absolutePath, target)
                 touchDirectory(source.parentFile)
             }
             touchDirectory(destination)
+            doneBytes += size
             results += photo.copy(
                 id = photoId(target), path = target.absolutePath, displayName = target.nameWithoutExtension,
                 album = destination.name, albumPath = destination.absolutePath,
@@ -639,7 +654,29 @@ class GalleryRepository(private val context: Context) {
         return false
     }
 
-    private fun moveFile(source: File, target: File) {
+    /** Copies in pieces so that progress shows and Cancel works part way through a large file. */
+    private fun copyBytes(source: File, target: File, onBytes: (Long) -> Unit) {
+        try {
+            source.inputStream().use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    var copied = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        copied += read
+                        onBytes(copied)
+                    }
+                }
+            }
+        } catch (failure: Throwable) {
+            target.delete()
+            throw failure
+        }
+    }
+
+    private fun moveFile(source: File, target: File, onBytes: (Long) -> Unit = {}) {
         target.parentFile?.mkdirsOrThrow()
         if (target.exists()) throw IOException("That name is already used")
         try {
@@ -647,17 +684,17 @@ class GalleryRepository(private val context: Context) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: IOException) {
-            copyAndDelete(source, target, failure)
+            copyAndDelete(source, target, failure, onBytes)
         } catch (failure: UnsupportedOperationException) {
-            copyAndDelete(source, target, failure)
+            copyAndDelete(source, target, failure, onBytes)
         }
     }
 
-    private fun copyAndDelete(source: File, target: File, moveFailure: Throwable) {
+    private fun copyAndDelete(source: File, target: File, moveFailure: Throwable, onBytes: (Long) -> Unit) {
         if (!target.createNewFile()) throw IOException("That name is already used", moveFailure)
         try {
             if (!source.isFile) throw IOException("Source file is missing: ${source.path}")
-            source.copyTo(target, overwrite = true)
+            copyBytes(source, target, onBytes)
             if (!source.delete()) {
                 target.delete()
                 throw IOException("Could not remove original file: ${source.path}", moveFailure)

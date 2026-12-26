@@ -1135,13 +1135,8 @@ private fun GalleryApp() {
                         onGrid = { if (page == Page.PHOTOS) startSelect() else sheet = "sort" }, onSort = { sheet = "sort" }, onSettings = { openSettings() },
                         onAdd = { dialog = "add_album" },
                         textColor = textColor, muted = muted, accent = accent, bg = bg,
+                        onSearch = { searchOrigin = page; searchQuery = ""; page = Page.SEARCH },
                     )
-                        Box(
-                            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 20.dp).size(48.dp)
-                                .clip(RoundedCornerShape(50)).background(androidx.compose.ui.graphics.lerp(bg, textColor, .12f))
-                                .clickable { searchOrigin = page; searchQuery = ""; page = Page.SEARCH },
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Outlined.Search, "Search", tint = textColor) }
                     }
                     if (selectionMode) SelectionTopBar(
                         count = if (selectedPhotos.isNotEmpty()) selectedPhotos.size else selectedAlbums.size,
@@ -2022,7 +2017,7 @@ private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
 }
 
 @Composable
-private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color, onAdd: () -> Unit = {}) {
+private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color, onAdd: () -> Unit = {}, onSearch: () -> Unit = {}) {
     Box(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().background(bg).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(start = 10.dp, end = 4.dp),
@@ -2038,10 +2033,19 @@ private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundatio
                 Icon(if (selectedTab == Page.PHOTOS) Icons.Outlined.CheckCircle else Icons.Outlined.Sort, if (selectedTab == Page.PHOTOS) "Select" else "Sort", tint = textColor)
             }
         }
-        RootSwitcher(
-            pagerState, bg, textColor, accent, onPhotos, onAlbums,
+        // the pill and the search circle are centred as one; the gap matches the pill's 8dp inner edge
+        Row(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
-        )
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RootSwitcher(pagerState, bg, textColor, accent, onPhotos, onAlbums)
+            Box(
+                Modifier.size(56.dp).clip(RoundedCornerShape(50))
+                    .background(androidx.compose.ui.graphics.lerp(bg, textColor, .12f)).clickable(onClick = onSearch),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.Search, "Search", tint = textColor) }
+        }
     }
 }
 

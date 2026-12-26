@@ -153,8 +153,8 @@ private fun volumes(context: Context): List<Volume> {
     }
 }
 
-private fun subfolders(dir: File): List<File>? =
-    dir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
+private fun subfolders(dir: File, showHidden: Boolean): List<File>? =
+    dir.listFiles()?.filter { it.isDirectory && (showHidden || !it.name.startsWith(".")) }
 
 private fun gigabytes(bytes: Long) = String.format(Locale.ROOT, "%.2f", bytes / 1_000_000_000.0)
 
@@ -212,6 +212,7 @@ fun FolderPicker(
     onClose: () -> Unit,
     onConfirm: (File) -> Unit = {},
     pickFile: ((File) -> Unit)? = null,
+    showHidden: Boolean = false,
 ) {
     val context = LocalContext.current
     var stack by remember { mutableStateOf<List<Pair<String, File>>>(emptyList()) }
@@ -226,11 +227,11 @@ fun FolderPicker(
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { focus.clearFocus(); keyboard?.hide() }
     LaunchedEffect(Unit) { drives = withContext(Dispatchers.IO) { volumes(context) } }
-    LaunchedEffect(current) {
+    LaunchedEffect(current, showHidden) {
         val dir = current ?: return@LaunchedEffect
         listing = dir to withContext(Dispatchers.IO) {
-            subfolders(dir)?.let { found ->
-                val folders = found.sortedBy { it.name.lowercase(Locale.ROOT) }.map { Folder(it, subfolders(it)?.size ?: 0) }
+            subfolders(dir, showHidden)?.let { found ->
+                val folders = found.sortedBy { it.name.lowercase(Locale.ROOT) }.map { Folder(it, subfolders(it, showHidden)?.size ?: 0) }
                 val files = if (pickFile == null) emptyList() else dir.listFiles().orEmpty()
                     .filter { it.isFile && !it.name.startsWith(".") && it.name.endsWith(BackupArchive.EXTENSION, true) }
                     .sortedBy { it.name.lowercase(Locale.ROOT) }

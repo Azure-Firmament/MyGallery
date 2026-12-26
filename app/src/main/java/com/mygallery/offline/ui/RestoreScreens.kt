@@ -69,7 +69,7 @@ private class RestoreDraft {
 
 /** Choose a .mzs, enter its password, name the albums, choose where to extract. */
 @Composable
-fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, onClose: () -> Unit, onDone: (RestoreResult) -> Unit) {
+fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, onClose: () -> Unit, showHidden: Boolean = false, onDone: (RestoreResult) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // a fresh draft for each opening, kept while the window slides away
@@ -166,6 +166,7 @@ fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, on
         if (choosingFile) FolderPicker(
             "From Back-Up", "", 0, colors, onBack = onClose, onClose = onClose,
             pickFile = { draft.password = ""; draft.contents = null; error = null; draft.file = it },
+            showHidden = showHidden,
         ) else FolderPicker(
             "Extract", "EXTRACT HERE", draft.contents?.items?.size ?: 0, colors,
             onBack = { draft.picking = false }, onClose = onClose,

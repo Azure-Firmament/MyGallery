@@ -1,5 +1,9 @@
 package com.mygallery.offline.ui
 
+import android.content.Context
+import android.content.Intent
+import android.os.Environment
+import android.provider.DocumentsContract
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.AlertDialog
@@ -17,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** More > Back-up for albums already backed up. [albumDirs] are the selected albums' folders. */
 @Composable
@@ -76,6 +81,7 @@ fun ManageBackup(
                     },
                     "Stop back-up" to { stopping = true },
                     "New back-up" to onNew,
+                    "Find back-up" to { showInFiles(context, backup.file, toast); onClose() },
                 ).forEach { (label, action) -> Text(label, Modifier.fillMaxWidth().clickable(onClick = action).padding(vertical = 14.dp)) }
             }
         },
@@ -101,4 +107,26 @@ fun ManageBackup(
         )
     }
     progress?.let { BackupProgress(it.first, it.second, colors, "Saving") { job?.cancel() } }
+}
+
+/** Opens the folder holding [file] in a file manager, through the system's storage provider. */
+private fun showInFiles(context: Context, file: File, toast: (String) -> Unit) {
+    val folder = file.parentFile
+    if (folder == null || !file.isFile) {
+        toast("The back-up file is no longer there")
+        return
+    }
+    val primary = Environment.getExternalStorageDirectory().absolutePath
+    val path = folder.absolutePath
+    val documentId = if (path == primary || path.startsWith("$primary/")) {
+        "primary:" + path.removePrefix(primary).trimStart('/')
+    } else {
+        val rest = path.removePrefix("/storage/")
+        rest.substringBefore('/') + ":" + rest.substringAfter('/', "")
+    }
+    val uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", documentId)
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }.onFailure { toast("Couldn't open the folder: $path") }
 }

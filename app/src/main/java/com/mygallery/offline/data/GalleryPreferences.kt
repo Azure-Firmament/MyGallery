@@ -66,6 +66,8 @@ data class GalleryPrefs(
     val removedOtherAlbumPaths: List<String> = emptyList(),
     val dynamicColors: Boolean = false,
     val useMetaDate: Boolean = true,
+    /** Only the back-up folder pickers list them; the library never does. */
+    val showHiddenFolders: Boolean = false,
 ) {
     /** Returns the effective setting, including the Camera-only default for previously unseen IDs. */
     fun isAlbumShownInPhotos(albumId: String): Boolean =
@@ -148,6 +150,8 @@ class GalleryPreferencesRepository(context: Context) {
 
     suspend fun setUseMetaDate(enabled: Boolean) = update { it.copy(useMetaDate = enabled) }
 
+    suspend fun setShowHiddenFolders(enabled: Boolean) = update { it.copy(showHiddenFolders = enabled) }
+
     /** Accepts the theme names `dark`, `light`, or `system`; unrecognized values use system. */
     suspend fun setTheme(theme: String) =
         setTheme(GalleryTheme.fromStoredValue(theme))
@@ -219,6 +223,7 @@ private object GalleryPreferenceKeys {
     val removedOtherAlbumPaths = stringPreferencesKey("removed_other_album_paths_json")
     val dynamicColors = booleanPreferencesKey("dynamic_colors")
     val useMetaDate = booleanPreferencesKey("use_meta_date")
+    val showHiddenFolders = booleanPreferencesKey("show_hidden_folders")
 }
 
 private fun Preferences.toGalleryPrefs(): GalleryPrefs {
@@ -247,6 +252,7 @@ private fun Preferences.toGalleryPrefs(): GalleryPrefs {
             ?: emptyList(),
         dynamicColors = this[GalleryPreferenceKeys.dynamicColors] ?: false,
         useMetaDate = this[GalleryPreferenceKeys.useMetaDate] ?: true,
+        showHiddenFolders = this[GalleryPreferenceKeys.showHiddenFolders] ?: false,
     ).normalized()
 }
 
@@ -262,6 +268,7 @@ private fun MutablePreferences.write(prefs: GalleryPrefs) {
     this[GalleryPreferenceKeys.removedOtherAlbumPaths] = encodeStringList(prefs.removedOtherAlbumPaths)
     this[GalleryPreferenceKeys.dynamicColors] = prefs.dynamicColors
     this[GalleryPreferenceKeys.useMetaDate] = prefs.useMetaDate
+    this[GalleryPreferenceKeys.showHiddenFolders] = prefs.showHiddenFolders
 }
 
 private fun encodeStringList(values: List<String>): String =

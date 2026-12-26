@@ -33,6 +33,7 @@ fun IssuesScreen(
     onDismiss: (List<BackupIssue>) -> Unit,
     onLocate: (BackupIssue, File, Boolean) -> Unit,
     onClose: () -> Unit,
+    showHidden: Boolean = false,
 ) {
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var locating by remember { mutableStateOf<Pair<BackupIssue, Boolean>?>(null) }
@@ -95,7 +96,7 @@ fun IssuesScreen(
         }
         SlideUp(visible = locating != null) {
             FolderPicker(
-                "Locate back-up", "", 0, colors, onBack = { locating = null }, onClose = { locating = null },
+                "Locate back-up", "", 0, colors, onBack = { locating = null }, onClose = { locating = null }, showHidden = showHidden,
                 pickFile = { found ->
                     locating?.let { (issue, resume) -> onLocate(issue, found, resume) }
                     locating = null

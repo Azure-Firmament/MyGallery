@@ -30,6 +30,7 @@ fun SyncFlow(
     input: suspend (LinkedBackup) -> SyncInput,
     toast: (String) -> Unit,
     onClose: () -> Unit,
+    showHidden: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -113,7 +114,7 @@ fun SyncFlow(
     )
     SlideUp(visible = locating) {
         FolderPicker(
-            "Locate back-up", "", 0, colors, onBack = { locating = false }, onClose = onClose,
+            "Locate back-up", "", 0, colors, onBack = { locating = false }, onClose = onClose, showHidden = showHidden,
             pickFile = { found ->
                 val old = chosen
                 if (old != null) step {

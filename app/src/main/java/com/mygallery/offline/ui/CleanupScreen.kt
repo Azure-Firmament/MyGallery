@@ -2,17 +2,18 @@ package com.mygallery.offline.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -26,10 +27,10 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.widget.Toast
 import coil.compose.AsyncImage
 import com.mygallery.offline.data.CleanupKind
 import com.mygallery.offline.data.CleanupStore
@@ -39,9 +40,18 @@ import com.mygallery.offline.data.isVideo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
-private fun megabytes(bytes: Long) = "%.1f MB".format(Locale.ROOT, bytes / 1048576.0)
+private fun sizeText(bytes: Long): String =
+    if (bytes < 1048576L) "${(bytes + 512) / 1024} KB" else "%.2f MB".format(Locale.ROOT, bytes / 1048576.0)
+
+private fun dayText(millis: Long): String {
+    val year = SimpleDateFormat("yyyy", Locale.UK)
+    val pattern = if (year.format(Date(millis)) == year.format(Date())) "d MMMM" else "d MMMM yyyy"
+    return SimpleDateFormat(pattern, Locale.UK).format(Date(millis))
+}
 
 @Composable
 fun CleanupScreen(
@@ -57,76 +67,119 @@ fun CleanupScreen(
     val context = LocalContext.current
     LaunchedEffect(photos.isEmpty()) { CleanupStore.scan(context, photos) }
     val byId = remember(photos) { photos.associateBy { it.id } }
-    // groups shrink by themselves as items are deleted
+    // sets shrink by themselves as items are deleted; newest set first
     fun resolve(groups: List<List<String>>?): List<List<PhotoItem>>? =
-        groups?.map { ids -> ids.mapNotNull { byId[it] } }?.filter { it.size > 1 }
+        groups?.map { ids -> ids.mapNotNull { byId[it] } }
+            ?.filter { it.size > 1 }
+            ?.sortedByDescending { group -> group.maxOf { it.dateTakenMillis } }
     val duplicates = resolve(CleanupStore.duplicates)
     val similar = resolve(CleanupStore.similar)
     val card = lerp(bg, textColor, .12f)
+    val expanded = remember { mutableStateListOf<String>() }
+    var confirm by remember { mutableStateOf(false) }
+
+    fun openSets(kind: CleanupKind, sets: List<List<PhotoItem>>?) {
+        CleanupStore.selected.clear()
+        expanded.clear()
+        sets?.firstOrNull()?.let { expanded.add(it.first().id) }
+        CleanupStore.open = kind
+    }
 
     val open = CleanupStore.open
     if (open == null) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(top = topSpacer, bottom = 24.dp)) {
-            SummaryCard("Duplicates", duplicates, CleanupStore.status, card, textColor, muted) {
-                CleanupStore.selected.clear()
-                // the oldest of each set stays
-                duplicates?.forEach { group -> CleanupStore.selected.addAll(group.drop(1).map { it.id }) }
-                CleanupStore.open = CleanupKind.DUPLICATES
+            SummaryCard("Duplicates", duplicates, CleanupStore.status, card, textColor, muted, accent) {
+                openSets(CleanupKind.DUPLICATES, duplicates)
             }
-            SummaryCard("Similar Images", similar, CleanupStore.similarStatus, card, textColor, muted) {
-                CleanupStore.selected.clear()
-                CleanupStore.open = CleanupKind.SIMILAR
+            SummaryCard("Similar images", similar, CleanupStore.similarStatus, card, textColor, muted, accent) {
+                openSets(CleanupKind.SIMILAR, similar)
             }
         }
         return
     }
 
-    val groups = (if (open == CleanupKind.DUPLICATES) duplicates else similar).orEmpty()
-    val chosen = groups.flatten().filter { it.id in CleanupStore.selected }
-    var confirm by remember { mutableStateOf(false) }
+    val sets = (if (open == CleanupKind.DUPLICATES) duplicates else similar).orEmpty()
+    val chosen = sets.flatten().filter { it.id in CleanupStore.selected }
     Column(Modifier.fillMaxSize().background(bg)) {
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = topSpacer, bottom = 12.dp)) {
-            if (groups.isEmpty()) {
-                item { Text("Nothing left to review", color = muted, modifier = Modifier.padding(16.dp)) }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = topSpacer, bottom = 8.dp)) {
+            item(key = "total") {
+                val total = sets.sumOf { group -> group.sumOf { it.sizeBytes } }
+                Text(
+                    if (sets.isEmpty()) "Nothing left to review" else "${sets.size} set${if (sets.size == 1) "" else "s"} in total (${sizeText(total)}).",
+                    color = muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                )
             }
-            items(groups, key = { it.first().id }) { group ->
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text("${group.size} items · ${megabytes(group.sumOf { it.sizeBytes })}", color = muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
-                    group.chunked(3).forEach { row ->
-                        Row(Modifier.padding(bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            row.forEach { item ->
-                                val picked = item.id in CleanupStore.selected
-                                ReviewThumb(
-                                    item, picked, accent, Modifier.weight(1f).aspectRatio(1f),
-                                    onView = { onView(group, item) },
-                                    onToggle = {
-                                        if (picked) {
-                                            CleanupStore.selected.remove(item.id)
-                                        } else if (group.count { it.id in CleanupStore.selected } >= group.size - 1) {
-                                            Toast.makeText(context, "Keep at least one in each group", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            CleanupStore.selected.add(item.id)
-                                        }
-                                    },
-                                )
+            sets.forEach { group ->
+                val key = group.first().id
+                val isOpen = key in expanded
+                val all = group.all { it.id in CleanupStore.selected }
+                item(key = "set:$key") {
+                    Row(
+                        Modifier.fillMaxWidth().height(50.dp)
+                            .clickable { if (isOpen) expanded.remove(key) else expanded.add(key) }
+                            .padding(start = 20.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (isOpen) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            if (isOpen) "Collapse" else "Expand", tint = textColor, modifier = Modifier.size(20.dp),
+                        )
+                        Text(dayText(group.maxOf { it.dateTakenMillis }), color = textColor, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                        Text(sizeText(group.sumOf { it.sizeBytes }), color = muted, fontSize = 13.sp)
+                        Box(
+                            Modifier.padding(start = 4.dp).size(36.dp).clickable {
+                                val ids = group.map { it.id }
+                                CleanupStore.selected.removeAll(ids.toSet())
+                                if (!all) CleanupStore.selected.addAll(ids)
+                            },
+                            Alignment.Center,
+                        ) {
+                            SquareCheck(all, muted.copy(alpha = .6f), accent)
+                        }
+                    }
+                }
+                if (isOpen) {
+                    group.chunked(4).forEachIndexed { index, row ->
+                        item(key = "row:$key:$index") {
+                            Row(Modifier.padding(bottom = 1.dp), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                                row.forEach { item ->
+                                    val picked = item.id in CleanupStore.selected
+                                    ReviewThumb(
+                                        item, picked, accent, Modifier.weight(1f).aspectRatio(1f),
+                                        onView = { onView(group, item) },
+                                        onToggle = {
+                                            if (picked) CleanupStore.selected.remove(item.id) else CleanupStore.selected.add(item.id)
+                                        },
+                                    )
+                                }
+                                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                             }
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
             }
         }
-        if (chosen.isNotEmpty()) {
-            Box(Modifier.fillMaxWidth().background(card).clickable { confirm = true }.navigationBarsPadding().padding(16.dp), Alignment.Center) {
-                Text("Move ${chosen.size} to Bin · ${megabytes(chosen.sumOf { it.sizeBytes })}", color = accent, fontWeight = FontWeight.Medium)
+        if (sets.isNotEmpty()) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(muted.copy(alpha = .2f)))
+            Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 20.dp), Alignment.Center) {
+                Box(
+                    Modifier.size(242.dp, 46.dp).clip(RoundedCornerShape(23.dp))
+                        .background(if (chosen.isEmpty()) accent.copy(alpha = .4f) else accent)
+                        .clickable(enabled = chosen.isNotEmpty()) { confirm = true },
+                    Alignment.Center,
+                ) {
+                    Text("Delete", color = bg, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
     }
     if (confirm) {
+        val emptied = sets.count { group -> group.all { it.id in CleanupStore.selected } }
+        val warning = if (emptied == 0) "" else " $emptied set${if (emptied == 1) "" else "s"} will have no copy left."
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Move ${chosen.size} to Bin?") },
-            text = { Text("They can be restored for 30 days.") },
+            text = { Text("They can be restored for 30 days.$warning") },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = false
@@ -141,28 +194,73 @@ fun CleanupScreen(
 @Composable
 private fun SummaryCard(
     title: String,
-    groups: List<List<PhotoItem>>?,
+    sets: List<List<PhotoItem>>?,
     status: String,
     card: Color,
     textColor: Color,
     muted: Color,
+    accent: Color,
     onClick: () -> Unit,
 ) {
-    val detail = when {
-        status.isNotEmpty() -> status
-        groups == null -> "Waiting to scan"
-        groups.isEmpty() -> "None found"
-        else -> "${groups.size} group${if (groups.size == 1) "" else "s"} · ${groups.sumOf { it.size }} items"
-    }
+    val found = !sets.isNullOrEmpty()
+    val items = sets.orEmpty().flatten()
     Column(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp)
-            .clip(RoundedCornerShape(20.dp)).background(card)
-            .clickable(enabled = !groups.isNullOrEmpty(), onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 18.dp),
+        Modifier.fillMaxWidth().padding(start = 21.dp, end = 21.dp, top = 16.dp)
+            .clip(RoundedCornerShape(18.dp)).background(card)
+            .clickable(enabled = found, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 18.dp),
     ) {
-        Text(title, color = textColor, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(6.dp))
-        Text(detail, color = muted, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = textColor, fontSize = 18.sp, modifier = Modifier.weight(1f))
+            if (found) Text("${items.size}", color = muted, fontSize = 14.sp)
+        }
+        if (found) {
+            // two from each of the first sets, side by side
+            val preview = sets.orEmpty().flatMap { it.take(2) }.take(4)
+            Row(Modifier.padding(top = 14.dp)) {
+                preview.forEach { PreviewImage(it, Modifier.weight(1f).aspectRatio(1f)) }
+                repeat(4 - preview.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        val line = when {
+            status.isNotEmpty() -> status
+            sets == null -> "Waiting to scan"
+            sets.isEmpty() -> "None found"
+            else -> "Clean up now (${sizeText(items.sumOf { it.sizeBytes })})"
+        }
+        Text(
+            line, color = if (found && status.isEmpty()) accent else muted,
+            fontSize = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
+        )
+    }
+}
+
+@Composable
+private fun PreviewImage(item: PhotoItem, modifier: Modifier) {
+    val context = LocalContext.current
+    val model by produceState<File?>(null, item.id, item.modifiedAtMillis) {
+        value = withContext(Dispatchers.IO) {
+            if (item.isVideo) {
+                ThumbnailCache.generate(context, item)
+                ThumbnailCache.fileFor(context, item).takeIf { it.length() > 0L }
+            } else {
+                ThumbnailCache.modelFor(context, item)
+            }
+        }
+    }
+    AsyncImage(model, item.displayName, contentScale = ContentScale.Crop, modifier = modifier.background(Color(0xFF222222)))
+}
+
+@Composable
+private fun SquareCheck(checked: Boolean, outline: Color, accent: Color) {
+    val shape = RoundedCornerShape(3.dp)
+    Box(
+        Modifier.size(18.dp).clip(shape).background(if (checked) accent else Color.Transparent)
+            .border(2.dp, if (checked) accent else outline, shape),
+        Alignment.Center,
+    ) {
+        if (checked) Icon(Icons.Filled.Check, "Selected", tint = Color.White, modifier = Modifier.size(14.dp))
     }
 }
 
@@ -176,28 +274,14 @@ private fun ReviewThumb(
     onView: () -> Unit,
     onToggle: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val model by produceState<File?>(null, item.id, item.modifiedAtMillis) {
-        value = withContext(Dispatchers.IO) {
-            if (item.isVideo) {
-                ThumbnailCache.generate(context, item)
-                ThumbnailCache.fileFor(context, item).takeIf { it.length() > 0L }
-            } else {
-                ThumbnailCache.modelFor(context, item)
-            }
+    Box(modifier.combinedClickable(onClick = onView, onLongClick = onToggle)) {
+        PreviewImage(item, Modifier.fillMaxSize())
+        Box(Modifier.align(Alignment.TopEnd).size(34.dp).clickable(onClick = onToggle), Alignment.Center) {
+            SquareCheck(picked, Color.White, accent)
         }
-    }
-    Box(modifier.background(Color(0xFF222222)).combinedClickable(onClick = onToggle, onLongClick = onView)) {
-        AsyncImage(model, item.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        Box(
-            Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(CircleShape)
-                .background(if (picked) accent else Color(0x66000000)),
-            Alignment.Center,
-        ) {
-            if (picked) Icon(Icons.Filled.Check, "Selected", tint = Color.White, modifier = Modifier.size(16.dp))
-        }
-        if (item.isVideo) {
-            Text("Video", color = Color.White, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomStart).padding(4.dp))
-        }
+        Text(
+            sizeText(item.sizeBytes), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp),
+        )
     }
 }

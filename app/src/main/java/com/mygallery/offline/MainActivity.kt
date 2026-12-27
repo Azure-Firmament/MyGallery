@@ -1196,7 +1196,7 @@ private fun GalleryApp() {
                         onBack = { page = Page.ALBUMS }, onGrid = {},
                     )
                     if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN, Page.CLEANUP) && !selectionMode) SubPageHeader(
-                        title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; Page.CLEANUP -> when (CleanupStore.open) { CleanupKind.DUPLICATES -> "Duplicates"; CleanupKind.SIMILAR -> "Similar Images"; null -> "Cleanup Suggestions" }; else -> "" },
+                        title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; Page.CLEANUP -> when (CleanupStore.open) { CleanupKind.DUPLICATES -> "Duplicates"; CleanupKind.SIMILAR -> "Similar images"; null -> "Cleanup Suggestions" }; else -> "" },
                         showGrid = page == Page.ALBUM || page == Page.BIN, textColor = textColor,
                         overlay = page == Page.OTHER_ALBUMS || (page == Page.ALBUM && albumPath != "__ALL__"), onBack = {
                             when (page) {

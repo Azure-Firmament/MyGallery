@@ -20,6 +20,7 @@ import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -153,6 +155,31 @@ private suspend fun loadMedia(context: Context, file: File): Media? = withContex
     }.getOrNull()
 }
 
+/** A video's frame at the middle line, or the frame a paused GIF/WebP is holding. */
+private suspend fun takeFrame(file: File, media: Media, atMs: Int): Bitmap? {
+    val moving = media.animated
+    if (moving != null) {
+        // the drawable belongs to the main thread
+        return runCatching {
+            val bitmap = Bitmap.createBitmap(media.width, media.height, Bitmap.Config.ARGB_8888)
+            moving.setBounds(0, 0, media.width, media.height)
+            moving.draw(android.graphics.Canvas(bitmap))
+            bitmap
+        }.getOrNull()
+    }
+    return withContext(Dispatchers.IO) {
+        runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.path)
+                retriever.getFrameAtTime(atMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+            } finally {
+                retriever.release()
+            }
+        }.getOrNull()
+    }
+}
+
 /** The largest centred crop of the given shape, in fractions of the picture. */
 private fun largestCrop(media: Media, ratio: Float): Rect {
     val own = media.width.toFloat() / media.height
@@ -183,6 +210,9 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
     val screen = remember { screenSize(context) }
     val tall = screen.x.toFloat() / screen.y
     var media by remember { mutableStateOf<Media?>(null) }
+    // live media only: "Still frame" chosen in the bar, then the frame once taken
+    var stillMode by remember { mutableStateOf(false) }
+    var frame by remember { mutableStateOf<Media?>(null) }
     var crop by remember { mutableStateOf(Rect(0f, 0f, 1f, 1f)) }
     var wide by remember { mutableStateOf(false) }
     var target by remember { mutableIntStateOf(WallpaperManager.FLAG_SYSTEM) }
@@ -206,15 +236,41 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
         }
     }
 
-    val current = media
+    val current = frame ?: media
     val still = current?.still
     val live = current != null && still == null
+    val fromLive = frame != null
+
+    fun back() {
+        if (frame != null) {
+            frame = null
+            wide = false
+            media?.let { crop = largestCrop(it, tall) }
+            busy = false
+        } else {
+            onClose()
+        }
+    }
+    BackHandler(enabled = fromLive) { back() }
     val ratio = if (current != null && wide) minOf(current.width.toFloat() / current.height, tall * 2f) else tall
 
     fun setNow() {
-        val item = media ?: return
+        val item = frame ?: media ?: return
         if (busy) return
         busy = true
+        if (item.still == null && stillMode) {
+            val at = position
+            scope.launch {
+                val taken = takeFrame(file, item, at)
+                if (taken == null) {
+                    Toast.makeText(context, "Could not take that frame", Toast.LENGTH_SHORT).show()
+                } else {
+                    frame = Media(taken.width, taken.height, still = taken)
+                }
+                busy = false
+            }
+            return
+        }
         val picture = item.still
         if (picture != null) {
             val chosen = target
@@ -232,7 +288,7 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
         Box(Modifier.fillMaxWidth().height(72.dp)) {
-            Box(Modifier.align(Alignment.CenterStart).padding(start = 11.dp).size(48.dp).clickable(onClick = onClose), Alignment.Center) {
+            Box(Modifier.align(Alignment.CenterStart).padding(start = 11.dp).size(48.dp).clickable { back() }, Alignment.Center) {
                 Icon(Icons.Filled.Close, "Cancel", tint = Color(0xFFD0D0D0), modifier = Modifier.size(28.dp))
             }
             Text("Crop", color = Color(0xFFDDDDDD), fontSize = 19.sp, fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
@@ -250,6 +306,11 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
                     val density = LocalDensity.current
                     Box(Modifier.size(with(density) { widthPx.toDp() }, with(density) { heightPx.toDp() })) {
                         val moving = current.animated
+                        LaunchedEffect(moving, stillMode) {
+                            // stopping holds the frame that "Still frame" will use
+                            val animation = moving as? android.graphics.drawable.Animatable
+                            if (stillMode) animation?.stop() else animation?.start()
+                        }
                         if (still != null) {
                             val shown: ImageBitmap = remember(still) { still.asImageBitmap() }
                             Image(shown, null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
@@ -265,7 +326,7 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            TrimPreview(file, start, end, if (peek >= 0) peek else position, scrubbing) { position = it }
+                            TrimPreview(file, start, end, if (peek >= 0) peek else position, scrubbing || stillMode) { position = it }
                         }
                         CropBox(current, crop, ratio) { crop = it }
                     }
@@ -285,7 +346,7 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
             }
             if (current != null && current.isVideo && current.durationMs > 0) {
                 TrimTimeline(
-                    file.path, current.durationMs, position, start, end,
+                    file.path, current.durationMs, position, start, end, handles = !stillMode,
                     onScrub = {
                         scrubbing = it
                         if (!it) peek = -1
@@ -301,6 +362,13 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
+            }
+        }
+        if (live) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
+            Row(Modifier.fillMaxWidth().height(65.dp)) {
+                TargetTab(Icons.Filled.PlayArrow, "Live wallpaper", !stillMode) { stillMode = false }
+                TargetTab(Icons.Filled.Image, "Still frame", stillMode) { stillMode = true }
             }
         }
         if (current != null && !live) {
@@ -464,8 +532,11 @@ private fun TrimPreview(file: File, start: Int, end: Int, position: Int, scrubbi
         modifier = Modifier.fillMaxSize(),
     )
     LaunchedEffect(scrubbing, position) {
+        if (!scrubbing) return@LaunchedEffect
+        // a new preview may still be preparing
+        while (!holder.ready) delay(40L)
         val current = holder.player
-        if (scrubbing && current != null && holder.ready) {
+        if (current != null) {
             current.pause()
             current.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
         }
@@ -500,6 +571,7 @@ private fun TrimTimeline(
     position: Int,
     start: Int,
     end: Int,
+    handles: Boolean,
     onScrub: (Boolean) -> Unit,
     onPosition: (Int) -> Unit,
     onStart: (Int) -> Unit,
@@ -529,6 +601,7 @@ private fun TrimTimeline(
     val thumb = 70.dp
     val stripPx = with(LocalDensity.current) { thumb.toPx() } * count
     val at by rememberUpdatedState(position)
+    val trimming by rememberUpdatedState(handles)
     val first by rememberUpdatedState(start)
     val last by rememberUpdatedState(end)
     val scrub by rememberUpdatedState(onScrub)
@@ -536,7 +609,7 @@ private fun TrimTimeline(
     val moveStart by rememberUpdatedState(onStart)
     val moveEnd by rememberUpdatedState(onEnd)
     Column(modifier.fillMaxWidth().background(Color(0xB3000000)).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("${stamp(start)} – ${stamp(end)}", color = Color.White, fontSize = 12.sp)
+        Text(if (handles) "${stamp(start)} – ${stamp(end)}" else stamp(position), color = Color.White, fontSize = 12.sp)
         Spacer(Modifier.height(6.dp))
         BoxWithConstraints(
             Modifier.fillMaxWidth().height(44.dp).clipToBounds().pointerInput(path, stripPx) {
@@ -549,7 +622,7 @@ private fun TrimTimeline(
                     val toEnd = abs(down.position.x - screenX(last))
                     // 0 scrubs the strip, 1 drags the start handle, 2 the end handle
                     val mode = when {
-                        minOf(toStart, toEnd) > 22.dp.toPx() -> 0
+                        !trimming || minOf(toStart, toEnd) > 22.dp.toPx() -> 0
                         toStart <= toEnd -> 1
                         else -> 2
                     }
@@ -603,10 +676,12 @@ private fun TrimTimeline(
                 val top = 2.dp.toPx()
                 val high = size.height - top * 2
                 val bar = 10.dp.toPx()
-                drawRect(Handle, Offset(left - bar, top), Size(bar, high))
-                drawRect(Handle, Offset(right, top), Size(bar, high))
-                drawRect(Handle, Offset(left, top), Size(right - left, 2.dp.toPx()))
-                drawRect(Handle, Offset(left, top + high - 2.dp.toPx()), Size(right - left, 2.dp.toPx()))
+                if (handles) {
+                    drawRect(Handle, Offset(left - bar, top), Size(bar, high))
+                    drawRect(Handle, Offset(right, top), Size(bar, high))
+                    drawRect(Handle, Offset(left, top), Size(right - left, 2.dp.toPx()))
+                    drawRect(Handle, Offset(left, top + high - 2.dp.toPx()), Size(right - left, 2.dp.toPx()))
+                }
                 drawRect(Color.White, Offset(middle - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
             }
         }

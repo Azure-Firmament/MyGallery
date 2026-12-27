@@ -10,6 +10,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.focus.focusRequester
 import android.Manifest
 import com.mygallery.offline.ui.WallpaperActivity
+import com.mygallery.offline.ui.CleanupScreen
+import com.mygallery.offline.data.CleanupKind
+import com.mygallery.offline.data.CleanupStore
 import android.content.Intent
 import com.mygallery.offline.ui.SearchAlbumIcon
 import com.mygallery.offline.ui.SearchChevronIcon
@@ -895,7 +898,7 @@ private fun GalleryApp() {
             selectionMode -> clearSelection()
             page == Page.BIN -> { page = binOrigin; clearSelection() }
             page == Page.SEARCH -> page = searchOrigin
-            page == Page.CLEANUP -> page = Page.ALBUMS
+            page == Page.CLEANUP -> { if (CleanupStore.open != null) CleanupStore.open = null else page = Page.ALBUMS }
             page == Page.ALBUM && albumFromSearch -> page = Page.SEARCH
             page == Page.ALBUM && albumFromRecent -> backToRecent()
             page == Page.ALBUM && albumParentOther -> { page = Page.OTHER_ALBUMS; albumParentOther = false }
@@ -1146,7 +1149,21 @@ private fun GalleryApp() {
                             onAlbum = { entry -> albumPath = entry.path; albumTitle = entry.name; albumParentOther = false; albumFromRecent = false; page = Page.ALBUM; albumFromSearch = true },
                             onItem = { results, item -> viewerItems = results; viewerIndex = results.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false },
                         )
-                        Page.CLEANUP -> CleanupScreen(topSpacer = statusInset + 64.dp, bg = bg, textColor = textColor, muted = muted)
+                        Page.CLEANUP -> CleanupScreen(
+                            photos = photos.filterNot { it.id in hiddenPhotoIds },
+                            topSpacer = statusInset + 64.dp, bg = bg, textColor = textColor, muted = muted, accent = accent,
+                            onView = { results, item -> viewerItems = results; viewerIndex = results.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false },
+                            onDelete = { items ->
+                                scope.launch {
+                                    try {
+                                        repository.trashPhotos(items)
+                                        commitPhotoMutation(items, fromBin = false)
+                                        showToast("${items.size} moved to Bin")
+                                    } catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (failure: Exception) { showToast(failure.message ?: "Could not move items to Bin") }
+                                }
+                            },
+                        )
                         Page.MOVE_COPY -> Unit
                     }
 
@@ -1179,12 +1196,12 @@ private fun GalleryApp() {
                         onBack = { page = Page.ALBUMS }, onGrid = {},
                     )
                     if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN, Page.CLEANUP) && !selectionMode) SubPageHeader(
-                        title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; Page.CLEANUP -> "Cleanup Suggestions"; else -> "" },
+                        title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; Page.CLEANUP -> when (CleanupStore.open) { CleanupKind.DUPLICATES -> "Duplicates"; CleanupKind.SIMILAR -> "Similar Images"; null -> "Cleanup Suggestions" }; else -> "" },
                         showGrid = page == Page.ALBUM || page == Page.BIN, textColor = textColor,
                         overlay = page == Page.OTHER_ALBUMS || (page == Page.ALBUM && albumPath != "__ALL__"), onBack = {
                             when (page) {
                                 Page.BIN -> page = binOrigin
-                                Page.CLEANUP -> page = Page.ALBUMS
+                                Page.CLEANUP -> if (CleanupStore.open != null) CleanupStore.open = null else page = Page.ALBUMS
                                 Page.ALBUM -> if (albumFromSearch) page = Page.SEARCH else if (albumFromRecent) backToRecent() else if (albumParentOther) page = Page.OTHER_ALBUMS else page = Page.ALBUMS
                                 Page.OTHER_ALBUMS -> page = Page.ALBUMS
                                 Page.SETTINGS -> page = settingsOrigin
@@ -4162,20 +4179,6 @@ private fun openLens(context: android.content.Context, item: PhotoItem?, toast: 
         val intent = Intent(Intent.ACTION_SEND).apply { type = "image/*"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); setPackage("com.google.android.googlequicksearchbox") }
         context.startActivity(intent)
     }.onFailure { toast("Google Lens isn’t installed") }
-}
-
-/** The two sections are dressed like the Albums and Filename cards in search; the scan itself comes later. */
-@Composable
-private fun CleanupScreen(topSpacer: Dp, bg: Color, textColor: Color, muted: Color) {
-    val card = androidx.compose.ui.graphics.lerp(bg, textColor, .12f)
-    Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(top = topSpacer, bottom = 24.dp)) {
-        listOf("Duplicates", "Similar Images").forEach { title ->
-            Text(title, color = muted, fontSize = 14.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
-            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp)).background(card).padding(horizontal = 14.dp, vertical = 26.dp)) {
-                Text("Coming in a later update", color = muted, fontSize = 15.sp)
-            }
-        }
-    }
 }
 
 private class SearchHits(val words: List<String>, val files: List<PhotoItem>, val all: List<PhotoItem>)

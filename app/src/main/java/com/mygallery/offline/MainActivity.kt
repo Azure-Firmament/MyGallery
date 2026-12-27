@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.focus.focusRequester
 import android.Manifest
+import com.mygallery.offline.ui.PhotoEditorActivity
 import com.mygallery.offline.ui.WallpaperActivity
 import com.mygallery.offline.ui.CleanupScreen
 import com.mygallery.offline.data.CleanupKind
@@ -4272,6 +4273,10 @@ private fun setWallpaper(context: android.content.Context, item: PhotoItem?) {
 
 private fun editPhoto(context: android.content.Context, item: PhotoItem?) {
     if (item == null) return
+    if (!item.isVideo && File(item.path).extension.lowercase() in setOf("jpg", "jpeg", "png", "heic", "heif", "bmp")) {
+        context.startActivity(Intent(context, PhotoEditorActivity::class.java).putExtra(PhotoEditorActivity.EXTRA_PATH, item.path))
+        return
+    }
     runCatching {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(item.path))
         val intent = Intent(Intent.ACTION_EDIT).apply { setDataAndType(uri, if (item.isVideo) "video/*" else "image/*"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }

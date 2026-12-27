@@ -11,6 +11,11 @@ import androidx.compose.ui.focus.focusRequester
 import android.Manifest
 import android.app.WallpaperManager
 import android.content.Intent
+import com.mygallery.offline.ui.SearchAlbumIcon
+import com.mygallery.offline.ui.SearchChevronIcon
+import com.mygallery.offline.ui.SearchClearIcon
+import com.mygallery.offline.ui.SearchFileIcon
+import com.mygallery.offline.ui.SearchLensIcon
 import android.database.ContentObserver
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -122,6 +127,7 @@ import kotlinx.coroutines.async
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Fullscreen
@@ -244,7 +250,7 @@ private val LightBlue = Color(0xFF2F6FDC)
 private val LightLine = Color(0xFFE3E5E8)
 private val Danger = Color(0xFFFF6B60)
 
-private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY, ICON_PICK, SEARCH }
+private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY, ICON_PICK, SEARCH, CLEANUP }
 private const val EXTRA_ALBUM_PATH = "mygallery.album_path"
 private data class ShortcutDraft(val entry: AlbumEntry, val label: String, val icon: PhotoItem?)
 
@@ -625,9 +631,11 @@ private fun GalleryApp() {
     val textColor = if (dark) DarkText else LightText
     val muted = if (dark) DarkMuted else LightMuted
     // optional: take the accent colours from the wallpaper (Android 12+), the grays stay the app's own
-    val dynamicScheme = if (android.os.Build.VERSION.SDK_INT >= 31 && prefs.dynamicColors) {
-        if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
-    } else null
+    val dynamicScheme = remember(dark, prefs.dynamicColors, resumeTick) {
+        if (android.os.Build.VERSION.SDK_INT >= 31 && prefs.dynamicColors) {
+            if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
+        } else null
+    }
     // every theme background carries a slight tint of the second accent
     val second = dynamicScheme?.secondary ?: if (dark) Color(0xFFBEC6DC) else Color(0xFF565E71)
     val tint = second.copy(alpha = if (dark) .11f else .08f)
@@ -643,22 +651,25 @@ private fun GalleryApp() {
         }
     }
     val line = if (dark) DarkLine else LightLine
-    val baseScheme = if (dark) darkColorScheme(
-        primary = accent, onPrimary = Color.Black, background = bg, onBackground = textColor,
-        surface = surfaceColor, onSurface = textColor, surfaceVariant = surfaceColor,
-        onSurfaceVariant = muted, error = Danger,
-    ) else lightColorScheme(
-        primary = accent, onPrimary = Color.White, background = bg, onBackground = textColor,
-        surface = surfaceColor, onSurface = textColor, surfaceVariant = surfaceColor,
-        onSurfaceVariant = muted, error = Color(0xFFD93025),
-    )
-    val scheme = dynamicScheme?.copy(
-        background = bg, onBackground = textColor, surface = surfaceColor, onSurface = textColor,
-        surfaceVariant = surfaceColor, onSurfaceVariant = muted,
-    ) ?: baseScheme.copy(
-        secondary = second,
-        onSecondary = if (dark) Color(0xFF283041) else Color.White,
-    )
+    // Material hands this down as a whole: a new object, even with equal colours, redraws every screen
+    val scheme = remember(dark, dynamicScheme, bg, surfaceColor, textColor, muted, accent, second) {
+        val baseScheme = if (dark) darkColorScheme(
+            primary = accent, onPrimary = Color.Black, background = bg, onBackground = textColor,
+            surface = surfaceColor, onSurface = textColor, surfaceVariant = surfaceColor,
+            onSurfaceVariant = muted, error = Danger,
+        ) else lightColorScheme(
+            primary = accent, onPrimary = Color.White, background = bg, onBackground = textColor,
+            surface = surfaceColor, onSurface = textColor, surfaceVariant = surfaceColor,
+            onSurfaceVariant = muted, error = Color(0xFFD93025),
+        )
+        dynamicScheme?.copy(
+            background = bg, onBackground = textColor, surface = surfaceColor, onSurface = textColor,
+            surfaceVariant = surfaceColor, onSurfaceVariant = muted,
+        ) ?: baseScheme.copy(
+            secondary = second,
+            onSecondary = if (dark) Color(0xFF283041) else Color.White,
+        )
+    }
 
     var albumEntries by remember { mutableStateOf(emptyList<AlbumEntry>()) }
     LaunchedEffect(photos, prefs.manuallyAddedOtherAlbumNames, prefs.removedOtherAlbumPaths, prefs.albumShowInPhotos) {
@@ -707,6 +718,11 @@ private fun GalleryApp() {
         }
     }
     val recentPhotos = remember(allPhotosSorted) { groupRecent(allPhotosSorted).flatMap { it.photos } }
+    LaunchedEffect(allPhotosSorted, prefs.columns) {
+        if (allPhotosSorted.isNotEmpty() && GridCache.find(allPhotosSorted, prefs.columns, false) == null) {
+            GridCache.put(withContext(Dispatchers.Default) { GridData(allPhotosSorted, prefs.columns, false) })
+        }
+    }
     val activePhotos = remember(page, albumPath, photosByAlbum, allPhotosSorted, recentPhotos, binPhotos, allRecent) {
         when (page) {
             Page.BIN -> binPhotos
@@ -879,6 +895,7 @@ private fun GalleryApp() {
             selectionMode -> clearSelection()
             page == Page.BIN -> { page = binOrigin; clearSelection() }
             page == Page.SEARCH -> page = searchOrigin
+            page == Page.CLEANUP -> page = Page.ALBUMS
             page == Page.ALBUM && albumFromSearch -> page = Page.SEARCH
             page == Page.ALBUM && albumFromRecent -> backToRecent()
             page == Page.ALBUM && albumParentOther -> { page = Page.OTHER_ALBUMS; albumParentOther = false }
@@ -1011,6 +1028,7 @@ private fun GalleryApp() {
                                 onLong = { entry -> if (entry.id != GalleryAlbumIds.ALL_PHOTOS) { selectedAlbums.add(entry.path); selectedPhotos.clear() } },
                                 onOpenOther = { page = Page.OTHER_ALBUMS },
                                 onOpenBin = { binOrigin = Page.ALBUMS; page = Page.BIN },
+                                onOpenCleanup = { page = Page.CLEANUP },
                                 onTapSort = { sheet = "sort" },
                                 onScroll = { albumScroll.floatValue = it },
                             )
@@ -1128,6 +1146,7 @@ private fun GalleryApp() {
                             onAlbum = { entry -> albumPath = entry.path; albumTitle = entry.name; albumParentOther = false; albumFromRecent = false; page = Page.ALBUM; albumFromSearch = true },
                             onItem = { results, item -> viewerItems = results; viewerIndex = results.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false },
                         )
+                        Page.CLEANUP -> CleanupScreen(topSpacer = statusInset + 64.dp, bg = bg, textColor = textColor, muted = muted)
                         Page.MOVE_COPY -> Unit
                     }
 
@@ -1159,12 +1178,13 @@ private fun GalleryApp() {
                         title = "Pick", showGrid = false, closeIcon = true, textColor = textColor,
                         onBack = { page = Page.ALBUMS }, onGrid = {},
                     )
-                    if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN) && !selectionMode) SubPageHeader(
-                        title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; else -> "" },
+                    if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN, Page.CLEANUP) && !selectionMode) SubPageHeader(
+                        title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; Page.CLEANUP -> "Cleanup Suggestions"; else -> "" },
                         showGrid = page == Page.ALBUM || page == Page.BIN, textColor = textColor,
-                        overlay = page == Page.ALBUM && albumPath != "__ALL__", onBack = {
+                        overlay = page == Page.OTHER_ALBUMS || (page == Page.ALBUM && albumPath != "__ALL__"), onBack = {
                             when (page) {
                                 Page.BIN -> page = binOrigin
+                                Page.CLEANUP -> page = Page.ALBUMS
                                 Page.ALBUM -> if (albumFromSearch) page = Page.SEARCH else if (albumFromRecent) backToRecent() else if (albumParentOther) page = Page.OTHER_ALBUMS else page = Page.ALBUMS
                                 Page.OTHER_ALBUMS -> page = Page.ALBUMS
                                 Page.SETTINGS -> page = settingsOrigin
@@ -2038,7 +2058,7 @@ private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
 private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundation.pager.PagerState, photoScroll: State<Float>, albumScroll: State<Float>, statusInset: Dp, onPhotos: () -> Unit, onAlbums: () -> Unit, onGrid: () -> Unit, onSort: () -> Unit, onSettings: () -> Unit, textColor: Color, muted: Color, accent: Color, bg: Color, onAdd: () -> Unit = {}, onSearch: () -> Unit = {}) {
     Box(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().background(bg).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(start = 10.dp, end = 4.dp),
+            Modifier.fillMaxWidth().headerShade(bg).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(start = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The logo opens Settings: 48dp touch area around the 36dp picture, which stays where it was.
@@ -2130,14 +2150,15 @@ private fun RootSwitcher(
     }
 }
 
+/** Pictures scroll on underneath a fading shade; the header still takes the touches. */
+private fun Modifier.headerShade(bg: Color): Modifier = this
+    .background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to bg.copy(alpha = .78f), .75f to bg.copy(alpha = .55f), 1f to bg.copy(alpha = 0f)))
+    .pointerInput(Unit) { detectTapGestures { } }
+
 @Composable
 private fun SubPageHeader(title: String, showGrid: Boolean, closeIcon: Boolean = false, textColor: Color, overlay: Boolean = false, onBack: () -> Unit, onGrid: () -> Unit) {
     val bg = MaterialTheme.colorScheme.background
-    // over an album the pictures scroll on underneath a fading shade; it still takes the touches
-    val backing = if (overlay) Modifier
-        .background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to bg.copy(alpha = .78f), .75f to bg.copy(alpha = .55f), 1f to bg.copy(alpha = 0f)))
-        .pointerInput(Unit) { detectTapGestures { } }
-    else Modifier.background(bg)
+    val backing = if (overlay) Modifier.headerShade(bg) else Modifier.background(bg)
     Row(Modifier.fillMaxWidth().then(backing).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(if (closeIcon) Icons.Outlined.Close else BackChevron, contentDescription = if (closeIcon) "Close" else "Back", tint = textColor) }
         Text(title, modifier = Modifier.weight(1f), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2648,7 +2669,7 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
 }
 
 @Composable
-private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.LazyListState? = null, onReorder: (List<String>, List<String>) -> Unit = { _, _ -> }, onToast: (String) -> Unit = {}, entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, inOtherScreen: Boolean, selected: Set<String>, selectedMode: Boolean, topSpacer: Dp, bg: Color, textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int, onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit, onTapSort: () -> Unit, onScroll: (Float) -> Unit, pickerMode: Boolean = false, collapsedHeader: Dp? = null, elastic: Elastic = rememberElastic(), onEmptyTap: () -> Unit = {}, allPhotos: List<PhotoItem> = emptyList()) {
+private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.LazyListState? = null, onReorder: (List<String>, List<String>) -> Unit = { _, _ -> }, onToast: (String) -> Unit = {}, entries: List<AlbumEntry>, dockOrder: List<String>, manualOrder: List<String>, sortId: String, inOtherScreen: Boolean, selected: Set<String>, selectedMode: Boolean, topSpacer: Dp, bg: Color, textColor: Color, muted: Color, accent: Color, line: Color, binCount: Int, onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit, onTapSort: () -> Unit, onScroll: (Float) -> Unit, pickerMode: Boolean = false, collapsedHeader: Dp? = null, elastic: Elastic = rememberElastic(), onEmptyTap: () -> Unit = {}, allPhotos: List<PhotoItem> = emptyList(), onOpenCleanup: () -> Unit = {}) {
     val scrollState = externalState ?: rememberLazyListState()
     val density = LocalDensity.current
     LaunchedEffect(scrollState) {
@@ -2683,6 +2704,7 @@ private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.Lazy
     val dockWithAll = remember(dockEntries, allPhotos) { dockEntries.map { if (it.id == GalleryAlbumIds.ALL_PHOTOS) it.copy(photos = allPhotos) else it } }
     val otherEntry = remember(sortedOther) { AlbumEntry("__OTHER__", "Other Albums", "__OTHER__", sortedOther.flatMap { it.photos }, true, sortedOther.take(4), sortedOther.size) }
     val moreForBoard = sortedMore
+    val dockItems = remember(dockWithAll) { dockWithAll.drop(1) }
     var viewport by remember { mutableStateOf(Rect.Zero) }
     val onEmptyTapNow by rememberUpdatedState(onEmptyTap)
     Box(Modifier.fillMaxSize().onGloballyPositioned { viewport = it.boundsInRoot() }.pointerInput(selectedMode) {
@@ -2692,13 +2714,14 @@ private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.Lazy
             if (!inOtherScreen) {
                 item(key = "board") {
                     AlbumsBoard(
-                        allEntry = dockWithAll.first(), dockItems = dockWithAll.drop(1), moreItems = moreForBoard,
+                        allEntry = dockWithAll.first(), dockItems = dockItems, moreItems = moreForBoard,
                         otherEntry = if (pickerMode && sortedOther.isEmpty()) null else otherEntry,
                         sortId = sortId, selected = selected, selectedMode = selectedMode, pickerMode = pickerMode,
                         textColor = textColor, muted = muted, accent = accent, line = line, binCount = binCount,
                         viewport = { viewport }, topSpacer = topSpacer, scrollState = scrollState,
                         onOpen = onOpen, onLong = onLong, onOpenOther = onOpenOther, onOpenBin = onOpenBin,
                         dockOrder = dockOrder, manualOrder = manualOrder, onReorder = onReorder, onToast = onToast,
+                        onOpenCleanup = onOpenCleanup,
                     )
                 }
             } else {
@@ -2786,6 +2809,7 @@ private fun AlbumsBoard(
     viewport: () -> Rect, topSpacer: Dp, scrollState: androidx.compose.foundation.lazy.LazyListState,
     onOpen: (AlbumEntry, Boolean) -> Unit, onLong: (AlbumEntry) -> Unit, onOpenOther: () -> Unit, onOpenBin: () -> Unit,
     dockOrder: List<String>, manualOrder: List<String>, onReorder: (List<String>, List<String>) -> Unit, onToast: (String) -> Unit,
+    onOpenCleanup: () -> Unit,
 ) {
     val density = LocalDensity.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -2923,12 +2947,13 @@ private fun AlbumsBoard(
         val titleH = 46f * dp
         geo.moreTop = geo.dockBottom + titleH
         val moreBottom = geo.moreTop + kotlin.math.ceil(moreCells.size / 3f) * geo.tileH
-        val binTop = moreBottom + 8f * dp
+        val cleanupTop = moreBottom + 8f * dp
         val binH = 66f * dp
+        val binTop = cleanupTop + binH
         val totalH = if (pickerMode) moreBottom + 8f * dp else binTop + binH + 8f * dp
         val cellWdp = with(density) { geo.cellW.toDp() }
         val cellHdp = with(density) { geo.cellH.toDp() }
-        val moveSpec = androidx.compose.animation.core.tween<IntOffset>(240, easing = androidx.compose.animation.core.CubicBezierEasing(.2f, .8f, .2f, 1f))
+        val moveSpec = remember { androidx.compose.animation.core.tween<IntOffset>(240, easing = androidx.compose.animation.core.CubicBezierEasing(.2f, .8f, .2f, 1f)) }
         Box(
             Modifier.fillMaxWidth().height(with(density) { totalH.toDp() })
                 .onGloballyPositioned { boardOrigin = it.positionInRoot() }
@@ -3045,6 +3070,12 @@ private fun AlbumsBoard(
                 }
             }
             if (!pickerMode) {
+                val cleanupOffset by androidx.compose.animation.core.animateIntOffsetAsState(IntOffset(0, cleanupTop.roundToInt()), moveSpec, label = "cleanup")
+                Row(Modifier.offset { cleanupOffset }.fillMaxWidth().height(with(density) { binH.toDp() }).border(width = .5.dp, color = line).clickable(onClick = onOpenCleanup).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.CleaningServices, null, tint = textColor)
+                    Text("Cleanup Suggestions", color = textColor, modifier = Modifier.weight(1f).padding(start = 12.dp))
+                    Text("›", color = muted, fontSize = 24.sp)
+                }
                 val binOffset by androidx.compose.animation.core.animateIntOffsetAsState(IntOffset(0, binTop.roundToInt()), moveSpec, label = "bin")
                 Row(Modifier.offset { binOffset }.fillMaxWidth().height(with(density) { binH.toDp() }).border(width = .5.dp, color = line).clickable(onClick = onOpenBin).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Delete, null, tint = textColor)
@@ -4135,6 +4166,20 @@ private fun openLens(context: android.content.Context, item: PhotoItem?, toast: 
     }.onFailure { toast("Google Lens isn’t installed") }
 }
 
+/** The two sections are dressed like the Albums and Filename cards in search; the scan itself comes later. */
+@Composable
+private fun CleanupScreen(topSpacer: Dp, bg: Color, textColor: Color, muted: Color) {
+    val card = androidx.compose.ui.graphics.lerp(bg, textColor, .12f)
+    Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(top = topSpacer, bottom = 24.dp)) {
+        listOf("Duplicates", "Similar Images").forEach { title ->
+            Text(title, color = muted, fontSize = 14.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp)).background(card).padding(horizontal = 14.dp, vertical = 26.dp)) {
+                Text("Coming in a later update", color = muted, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
 private class SearchHits(val words: List<String>, val files: List<PhotoItem>, val all: List<PhotoItem>)
 
 @Composable
@@ -4171,7 +4216,7 @@ private fun SearchScreen(
     Column(Modifier.fillMaxSize().background(bg).padding(top = topInset).imePadding()) {
         if (listed.isEmpty()) Row(Modifier.fillMaxWidth().height(72.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(50)).background(card).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Search, null, tint = muted, modifier = Modifier.size(20.dp))
+                Icon(SearchLensIcon, null, tint = muted, modifier = Modifier.size(14.dp))
                 androidx.compose.foundation.text.BasicTextField(
                     value = query, onValueChange = onQuery, singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(color = textColor, fontSize = 16.sp),
@@ -4180,8 +4225,8 @@ private fun SearchScreen(
                     decorationBox = { field -> Box { if (query.isEmpty()) Text("Search albums and items", color = muted, fontSize = 16.sp); field() } },
                 )
                 if (query.isNotEmpty()) Box(Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { onQuery("") }, contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(20.dp).clip(RoundedCornerShape(50)).background(textColor.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.Close, "Clear", tint = muted, modifier = Modifier.size(13.dp))
+                    Box(Modifier.size(15.dp).clip(RoundedCornerShape(50)).background(textColor.copy(alpha = .15f)), contentAlignment = Alignment.Center) {
+                        Icon(SearchClearIcon, "Clear", tint = muted, modifier = Modifier.size(15.dp))
                     }
                 }
             }
@@ -4207,17 +4252,20 @@ private fun SearchScreen(
                 Text("No results.", color = muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 60.dp))
             }
             items(foundAlbums, key = { "top-${it.path}" }) { entry ->
-                SearchSummaryRow(Icons.Outlined.AlbumsTabIcon, entry.name, entry.photos.size, textColor, muted) { onAlbum(entry) }
+                SearchSummaryRow(SearchAlbumIcon, entry.name, entry.photos.size, textColor, muted) { onAlbum(entry) }
             }
             if (ready && hits.files.isNotEmpty()) item(key = "top-files") {
-                SearchSummaryRow(Icons.Outlined.PhotosTabIcon, "Images or videos with names containing \"${query.trim()}\"", hits.files.size, textColor, muted) { showList("files") }
+                SearchSummaryRow(SearchFileIcon, "Images or videos with names containing \"${query.trim()}\"", hits.files.size, textColor, muted) { showList("files") }
             }
             if (ready && hits.all.isNotEmpty()) {
                 item(key = "count") {
                     val noun = if (hits.all.any { it.isVideo }) "item" else "image"
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${hits.all.size} $noun${if (hits.all.size == 1) "" else "s"}", color = textColor, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                        Text("View all  ›", color = muted, fontSize = 14.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showList("all") }.padding(horizontal = 8.dp, vertical = 10.dp))
+                        Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { showList("all") }.padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("View all", color = muted, fontSize = 14.sp)
+                            Icon(SearchChevronIcon, null, tint = muted, modifier = Modifier.padding(start = 10.dp).size(8.dp, 13.dp))
+                        }
                     }
                 }
                 items(hits.all.take(8).chunked(4), key = { "row-${it.first().id}" }) { row ->
@@ -4266,7 +4314,8 @@ private fun SearchCardRow(cover: PhotoItem?, label: String, count: Int, context:
             if (cover != null) AsyncImage(model = remember(cover.id) { stillModel(context, cover) }, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         Text(label, color = textColor, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 14.dp))
-        Text("$count  ›", color = muted, fontSize = 15.sp)
+        Text("$count", color = muted, fontSize = 15.sp)
+        Icon(SearchChevronIcon, null, tint = muted, modifier = Modifier.padding(start = 12.dp).size(8.dp, 13.dp))
     }
 }
 

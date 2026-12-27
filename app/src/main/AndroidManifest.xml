@@ -6,6 +6,9 @@
 
     <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
 
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER_HINTS" />
+
     <queries>
         <package android:name="space.manus.darkplay.t148818584262950" />
     </queries>
@@ -51,6 +54,11 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".ui.WallpaperActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
@@ -79,7 +87,7 @@
         <service
             android:name=".data.VideoWallpaperA"
             android:exported="true"
-            android:label="MyGallery video"
+            android:label="MyGallery live"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />
@@ -89,7 +97,7 @@
         <service
             android:name=".data.VideoWallpaperB"
             android:exported="true"
-            android:label="MyGallery video"
+            android:label="MyGallery live"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />

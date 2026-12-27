@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.focus.focusRequester
 import android.Manifest
 import android.app.WallpaperManager
+import com.mygallery.offline.data.setVideoWallpaper
 import android.content.Intent
 import com.mygallery.offline.ui.SearchAlbumIcon
 import com.mygallery.offline.ui.SearchChevronIcon
@@ -4141,6 +4142,10 @@ private fun sharePhotos(context: android.content.Context, photos: List<PhotoItem
 
 private fun setWallpaper(context: android.content.Context, item: PhotoItem?) {
     if (item == null) return
+    if (item.isVideo) {
+        setVideoWallpaper(context, File(item.path))
+        return
+    }
     runCatching {
         val uri = ShareProvider.uriFor(context, File(item.path))
         val intent = Intent(Intent.ACTION_ATTACH_DATA).apply { setDataAndType(uri, "image/jpeg"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }

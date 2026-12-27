@@ -25,10 +25,11 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-/** One recognised word; the box is given as fractions of the upright picture. */
-class OcrWord(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float, val line: Int)
+/** One recognised character; the box is given as fractions of the upright picture. */
+class OcrGlyph(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float, val word: Int, val line: Int)
 
-class OcrPage(val width: Int, val height: Int, val words: List<OcrWord>)
+/** Glyphs are in reading order; [text] is the same words separated by spaces. */
+class OcrPage(val width: Int, val height: Int, val glyphs: List<OcrGlyph>, val text: String)
 
 private class OcrEntry(val size: Long, val modified: Long, val text: String)
 
@@ -78,7 +79,7 @@ object OcrStore {
                     // a newer library takes over at once
                     if (hasPending()) break
                     status = "Reading text\u2026 $index of ${todo.size}"
-                    val text = runCatching { read(item.path)?.words?.joinToString(" ") { it.text } }.getOrNull() ?: continue
+                    val text = runCatching { read(item.path)?.text }.getOrNull() ?: continue
                     val entry = OcrEntry(item.sizeBytes, item.modifiedAtMillis, text.replace(Regex("\\s+"), " ").lowercase(Locale.ROOT))
                     entries[item.path] = entry
                     append(store, item.path, entry)
@@ -121,7 +122,8 @@ object OcrStore {
             Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
         }
         val result: Text = Tasks.await(recognizer.process(InputImage.fromBitmap(upright, 0)))
-        val words = ArrayList<OcrWord>()
+        val glyphs = ArrayList<OcrGlyph>()
+        val words = ArrayList<String>()
         val w = upright.width.toFloat()
         val h = upright.height.toFloat()
         var lineNumber = 0
@@ -129,12 +131,31 @@ object OcrStore {
             for (line in block.lines) {
                 for (element in line.elements) {
                     val box = element.boundingBox ?: continue
-                    words.add(OcrWord(element.text, box.left / w, box.top / h, box.right / w, box.bottom / h, lineNumber))
+                    val word = words.size
+                    words.add(element.text)
+                    val symbols = element.symbols.filter { it.boundingBox != null }
+                    if (symbols.isNotEmpty() && symbols.joinToString("") { it.text } == element.text) {
+                        for (symbol in symbols) {
+                            val b = symbol.boundingBox ?: continue
+                            glyphs.add(OcrGlyph(symbol.text, b.left / w, b.top / h, b.right / w, b.bottom / h, word, lineNumber))
+                        }
+                    } else {
+                        // no character boxes: share the word's width out evenly
+                        val count = element.text.codePointCount(0, element.text.length)
+                        var at = 0
+                        for (i in 0 until count) {
+                            val next = element.text.offsetByCodePoints(at, 1)
+                            val left = box.left + box.width() * i / count.toFloat()
+                            val right = box.left + box.width() * (i + 1) / count.toFloat()
+                            glyphs.add(OcrGlyph(element.text.substring(at, next), left / w, box.top / h, right / w, box.bottom / h, word, lineNumber))
+                            at = next
+                        }
+                    }
                 }
                 lineNumber++
             }
         }
-        return OcrPage(upright.width, upright.height, words)
+        return OcrPage(upright.width, upright.height, glyphs, words.joinToString(" "))
     }
 
     private fun load(file: File) {

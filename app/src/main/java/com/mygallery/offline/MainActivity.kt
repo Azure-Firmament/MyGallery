@@ -3493,9 +3493,9 @@ private fun ViewerScreen(
         if (item.isVideo || com.mygallery.offline.data.MediaTypes.isAnimated(item.extension) || OcrStore.textOf(item) == "") return@produceState
         // not worth reading while the person is swiping past
         kotlinx.coroutines.delay(250)
-        value = withContext(Dispatchers.IO) { runCatching { OcrStore.read(item.path) }.getOrNull()?.takeIf { it.words.isNotEmpty() } }
+        value = withContext(Dispatchers.IO) { runCatching { OcrStore.read(item.path) }.getOrNull()?.takeIf { it.glyphs.isNotEmpty() } }
     }
-    BackHandler(enabled = textSelection.on) { textSelection.on = false; textSelection.chosen.clear() }
+    BackHandler(enabled = textSelection.on) { textSelection.on = false; textSelection.clear() }
     val miniVisible by remember(item.id) { derivedStateOf { zoomLocal > 2.6f } }
     val gestureScope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
@@ -3892,7 +3892,7 @@ private fun ViewerScreen(
             ) {
                 Box(
                     Modifier.size(40.dp).clip(RoundedCornerShape(50)).background(if (textSelection.on) Color(0xCC5B9DFF) else Color(0x80333333))
-                        .clickable { textSelection.on = !textSelection.on; textSelection.chosen.clear() },
+                        .clickable { textSelection.on = !textSelection.on; textSelection.clear() },
                     contentAlignment = Alignment.Center,
                 ) { Icon(TextScanIcon, if (textSelection.on) "Stop selecting text" else "Select text", tint = Color.White, modifier = Modifier.size(22.dp)) }
             }
@@ -3901,10 +3901,9 @@ private fun ViewerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Select all", color = Color.White, fontSize = 15.sp, modifier = Modifier.clickable {
-                    textSelection.chosen.clear()
-                    textSelection.chosen.addAll(foundPage.words.indices)
+                    textSelection.selectAll(foundPage)
                 }.padding(horizontal = 18.dp, vertical = 10.dp))
-                val canCopy = textSelection.chosen.isNotEmpty()
+                val canCopy = !textSelection.isEmpty
                 Text("Copy", color = if (canCopy) Color.White else Color(0xFF7A7A7A), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(enabled = canCopy) {
                     val clipboard = dragContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Text from image", textSelection.copied(foundPage)))

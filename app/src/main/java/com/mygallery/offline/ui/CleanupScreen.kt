@@ -81,7 +81,7 @@ fun CleanupScreen(
     fun openSets(kind: CleanupKind, sets: List<List<PhotoItem>>?) {
         CleanupStore.selected.clear()
         expanded.clear()
-        sets?.firstOrNull()?.let { expanded.add(it.first().id) }
+        sets?.forEach { expanded.add(it.first().id) }
         CleanupStore.open = kind
     }
 

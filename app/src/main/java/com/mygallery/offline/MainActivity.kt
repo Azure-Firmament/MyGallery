@@ -19,6 +19,11 @@ import com.mygallery.offline.ui.SearchChevronIcon
 import com.mygallery.offline.ui.SearchClearIcon
 import com.mygallery.offline.ui.SearchFileIcon
 import com.mygallery.offline.ui.SearchLensIcon
+import com.mygallery.offline.ui.TextScanIcon
+import com.mygallery.offline.ui.TextOverlay
+import com.mygallery.offline.ui.TextSelection
+import com.mygallery.offline.data.OcrPage
+import com.mygallery.offline.data.OcrStore
 import android.database.ContentObserver
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -375,6 +380,8 @@ private fun GalleryApp() {
             if (date == p.dateTakenMillis) p else p.copy(dateTakenMillis = date)
         }.sortedByDescending { it.dateTakenMillis }
     }
+    val ocrContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(photos) { OcrStore.sync(ocrContext, photos) }
     var binPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var skipped by remember { mutableStateOf<List<com.mygallery.offline.data.SkippedFolder>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -3480,6 +3487,15 @@ private fun ViewerScreen(
     val maxZoom = if (item.isHighRes) 10f else 5f
     var showDateDialog by remember(item.id) { mutableStateOf(false) }
     var showTimeDialog by remember(item.id) { mutableStateOf(false) }
+    val textSelection = remember(item.id) { TextSelection() }
+    val ocrPage by produceState<OcrPage?>(null, item.id, item.modifiedAtMillis) {
+        value = null
+        if (item.isVideo || com.mygallery.offline.data.MediaTypes.isAnimated(item.extension) || OcrStore.textOf(item) == "") return@produceState
+        // not worth reading while the person is swiping past
+        kotlinx.coroutines.delay(250)
+        value = withContext(Dispatchers.IO) { runCatching { OcrStore.read(item.path) }.getOrNull()?.takeIf { it.words.isNotEmpty() } }
+    }
+    BackHandler(enabled = textSelection.on) { textSelection.on = false; textSelection.chosen.clear() }
     val miniVisible by remember(item.id) { derivedStateOf { zoomLocal > 2.6f } }
     val gestureScope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
@@ -3564,7 +3580,7 @@ private fun ViewerScreen(
                             if (pastSlop) {
                                 val centroid = event.calculateCentroid(useCurrent = false)
                                 val current = zoomLocal
-                                if (zoomChange != 1f || turnChange != 0f || (current > 1f && panChange != Offset.Zero)) {
+                                if (zoomChange != 1f || turnChange != 0f || (current > 1f && panChange != Offset.Zero && !textSelection.dragging)) {
                                     val next = (current * zoomChange).coerceIn(1f, maxOf(maxZoom, fillZoom()))
                                     turn += turnChange
                                     if (next <= 1f) {
@@ -3751,6 +3767,16 @@ private fun ViewerScreen(
             if (!item.isVideo && !com.mygallery.offline.data.MediaTypes.isAnimated(item.extension)) {
                 ViewerDetailLayer(item, orientation, { zoomLocal }, { pan }, { quarter }, viewportWidthPx, viewportHeightPx, hidden) { dismissY }
             }
+            val textPage = ocrPage
+            if (textPage != null && textSelection.on && !hidden) {
+                TextOverlay(
+                    textPage, textSelection, scale = { zoomLocal * turnFit(turn) },
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        val shown = zoomLocal * turnFit(turn)
+                        scaleX = shown; scaleY = shown; rotationZ = turn; translationX = pan.x; translationY = pan.y + dismissY
+                    },
+                )
+            }
             if (!item.isVideo && displayW > 0 && displayH > 0 && quarter >= 0) {
                 val q = quarter
                 val odd = q % 2 == 1
@@ -3857,6 +3883,34 @@ private fun ViewerScreen(
                 },
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 130.dp).size(36.dp).clip(RoundedCornerShape(50)).background(Color(0x99333333)),
             ) { Icon(Icons.Outlined.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(20.dp)) }
+        }
+        val foundPage = ocrPage
+        if (foundPage != null && !showInfo) {
+            AnimatedVisibility(
+                visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 122.dp),
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(50)).background(if (textSelection.on) Color(0xCC5B9DFF) else Color(0x80333333))
+                        .clickable { textSelection.on = !textSelection.on; textSelection.chosen.clear() },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(TextScanIcon, if (textSelection.on) "Stop selecting text" else "Select text", tint = Color.White, modifier = Modifier.size(22.dp)) }
+            }
+            if (textSelection.on) Row(
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 122.dp).height(40.dp).clip(RoundedCornerShape(50)).background(Color(0xE6333333)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Select all", color = Color.White, fontSize = 15.sp, modifier = Modifier.clickable {
+                    textSelection.chosen.clear()
+                    textSelection.chosen.addAll(foundPage.words.indices)
+                }.padding(horizontal = 18.dp, vertical = 10.dp))
+                val canCopy = textSelection.chosen.isNotEmpty()
+                Text("Copy", color = if (canCopy) Color.White else Color(0xFF7A7A7A), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(enabled = canCopy) {
+                    val clipboard = dragContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Text from image", textSelection.copied(foundPage)))
+                    Toast.makeText(dragContext, "Text copied", Toast.LENGTH_SHORT).show()
+                }.padding(horizontal = 18.dp, vertical = 10.dp))
+            }
         }
         AnimatedVisibility(visible = barsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.BottomCenter)) {
             Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 6.dp)) {
@@ -4181,7 +4235,7 @@ private fun openLens(context: android.content.Context, item: PhotoItem?, toast: 
     }.onFailure { toast("Google Lens isn’t installed") }
 }
 
-private class SearchHits(val words: List<String>, val files: List<PhotoItem>, val all: List<PhotoItem>)
+private class SearchHits(val words: List<String>, val files: List<PhotoItem>, val texts: List<PhotoItem>, val all: List<PhotoItem>)
 
 @Composable
 private fun SearchScreen(
@@ -4194,15 +4248,17 @@ private fun SearchScreen(
     val foundAlbums = remember(words, albums) {
         if (words.isEmpty()) emptyList<AlbumEntry>() else albums.filter { it.id != GalleryAlbumIds.ALL_PHOTOS && matches(it.name) }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
-    // files: names that match. all: those plus everything inside the matching albums
-    val hits by produceState(SearchHits(emptyList(), emptyList(), emptyList()), words, photos, foundAlbums) {
-        value = if (words.isEmpty()) SearchHits(words, emptyList(), emptyList()) else withContext(Dispatchers.Default) {
+    // files: names that match. texts: words seen in the picture. all: both, plus everything inside the matching albums
+    val textVersion = OcrStore.version
+    val hits by produceState(SearchHits(emptyList(), emptyList(), emptyList(), emptyList()), words, photos, foundAlbums, textVersion) {
+        value = if (words.isEmpty()) SearchHits(words, emptyList(), emptyList(), emptyList()) else withContext(Dispatchers.Default) {
             val files = photos.filter { matches("${it.displayName}.${it.extension}") }.sortedByDescending { it.dateTakenMillis }
-            val all = (files + foundAlbums.flatMap { it.photos }).distinctBy { it.id }.sortedByDescending { it.dateTakenMillis }
-            SearchHits(words, files, all)
+            val texts = photos.filter { item -> val text = OcrStore.textOf(item); text != null && words.all { it in text } }.sortedByDescending { it.dateTakenMillis }
+            val all = (files + texts + foundAlbums.flatMap { it.photos }).distinctBy { it.id }.sortedByDescending { it.dateTakenMillis }
+            SearchHits(words, files, texts, all)
         }
     }
-    // "" is the summary, "all" and "files" are the full lists behind it
+    // "" is the summary; "all", "files" and "text" are the full lists behind it
     var listed by remember { mutableStateOf("") }
     BackHandler(enabled = listed.isNotEmpty() && backEnabled) { listed = "" }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -4234,12 +4290,12 @@ private fun SearchScreen(
             Text("Cancel", color = accent, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onBack).padding(horizontal = 10.dp, vertical = 10.dp))
         } else Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { listed = "" }) { Icon(BackChevron, "Back", tint = textColor) }
-            Text(if (listed == "files") query.trim() else "All results", color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (listed == "all") "All results" else query.trim(), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         val ready = words.isNotEmpty() && hits.words == words
         if (listed.isNotEmpty()) {
-            val list = if (listed == "files") hits.files else hits.all
+            val list = when (listed) { "files" -> hits.files; "text" -> hits.texts; else -> hits.all }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom),
                 verticalArrangement = Arrangement.spacedBy(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -4252,8 +4308,14 @@ private fun SearchScreen(
             if (ready && foundAlbums.isEmpty() && hits.all.isEmpty()) item {
                 Text("No results.", color = muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 60.dp))
             }
+            if (words.isNotEmpty() && OcrStore.status.isNotEmpty()) item(key = "reading") {
+                Text(OcrStore.status, color = muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            }
             items(foundAlbums, key = { "top-${it.path}" }) { entry ->
                 SearchSummaryRow(SearchAlbumIcon, entry.name, entry.photos.size, textColor, muted) { onAlbum(entry) }
+            }
+            if (ready && hits.texts.isNotEmpty()) item(key = "top-text") {
+                SearchSummaryRow(TextScanIcon, "Images containing the text, \"${query.trim()}\"", hits.texts.size, textColor, muted) { showList("text") }
             }
             if (ready && hits.files.isNotEmpty()) item(key = "top-files") {
                 SearchSummaryRow(SearchFileIcon, "Images or videos with names containing \"${query.trim()}\"", hits.files.size, textColor, muted) { showList("files") }
@@ -4287,6 +4349,12 @@ private fun SearchScreen(
                         if (index > 0) Divider(color = textColor.copy(alpha = .12f), modifier = Modifier.padding(start = 76.dp))
                         SearchCardRow(entry.photos.firstOrNull(), entry.name, entry.photos.size, context, textColor, muted) { onAlbum(entry) }
                     }
+                }
+            }
+            if (ready && hits.texts.isNotEmpty()) item(key = "recognition") {
+                Text("Text Recognition", color = muted, fontSize = 14.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp)).background(card)) {
+                    SearchCardRow(hits.texts.first(), query.trim(), hits.texts.size, context, textColor, muted) { showList("text") }
                 }
             }
             if (ready && hits.files.isNotEmpty()) item(key = "filename") {

@@ -51,3 +51,14 @@ val SearchClearIcon: ImageVector = icon("SearchClear", 15f, 15f)
 val SearchChevronIcon: ImageVector = icon("SearchChevron", 8f, 13f)
     .line(1.6f) { moveTo(1.2f, 1.2f); lineTo(6.6f, 6.5f); lineTo(1.2f, 11.8f) }
     .build()
+
+/** A capital T inside four separate corner brackets. */
+val TextScanIcon: ImageVector = icon("TextScan", 24f, 24f)
+    .line(1.8f) {
+        moveTo(3.5f, 8f); lineTo(3.5f, 5.5f); quadTo(3.5f, 3.5f, 5.5f, 3.5f); lineTo(8f, 3.5f)
+        moveTo(16f, 3.5f); lineTo(18.5f, 3.5f); quadTo(20.5f, 3.5f, 20.5f, 5.5f); lineTo(20.5f, 8f)
+        moveTo(20.5f, 16f); lineTo(20.5f, 18.5f); quadTo(20.5f, 20.5f, 18.5f, 20.5f); lineTo(16f, 20.5f)
+        moveTo(8f, 20.5f); lineTo(5.5f, 20.5f); quadTo(3.5f, 20.5f, 3.5f, 18.5f); lineTo(3.5f, 16f)
+    }
+    .line(1.8f) { moveTo(8.5f, 8.5f); lineTo(15.5f, 8.5f); moveTo(12f, 8.5f); lineTo(12f, 16f) }
+    .build()

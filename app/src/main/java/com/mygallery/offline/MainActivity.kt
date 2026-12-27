@@ -260,6 +260,14 @@ private val Danger = Color(0xFFFF6B60)
 
 private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY, ICON_PICK, SEARCH, CLEANUP }
 private const val EXTRA_ALBUM_PATH = "mygallery.album_path"
+
+/** Opens the gallery on an album; [fresh] rebuilds it so newly added files and dates are read. */
+internal fun albumIntent(context: android.content.Context, path: String?, fresh: Boolean): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        if (path != null) putExtra(EXTRA_ALBUM_PATH, path)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        addFlags(if (fresh) Intent.FLAG_ACTIVITY_CLEAR_TASK else Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
 private data class ShortcutDraft(val entry: AlbumEntry, val label: String, val icon: PhotoItem?)
 
 /** Album a home screen shortcut asked to open; consumed by GalleryApp once the album list is known. */

@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -104,15 +105,21 @@ object OcrStore {
     private fun hasPending() = pending != null
 
     /** Blocking; never call on the main thread. Null when the file cannot be decoded. */
-    fun read(path: String): OcrPage? {
+    fun read(path: String): OcrPage? = recognise({ BitmapFactory.decodeFile(path, it) }, { ExifInterface(path) })
+
+    /** The same for a picture held only in memory. */
+    fun read(bytes: ByteArray): OcrPage? =
+        recognise({ BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }, { ExifInterface(ByteArrayInputStream(bytes)) })
+
+    private fun recognise(decode: (BitmapFactory.Options) -> Bitmap?, readExif: () -> ExifInterface): OcrPage? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
+        decode(bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         // a pixel budget, not a side limit, so long screenshots stay legible
         while (bounds.outWidth.toLong() * bounds.outHeight / (sample * sample) > 8_000_000L) sample *= 2
-        val decoded = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-        val exif = runCatching { ExifInterface(path) }.getOrNull()
+        val decoded = decode(BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val exif = runCatching { readExif() }.getOrNull()
         val degrees = exif?.rotationDegrees ?: 0
         val flipped = exif?.isFlipped ?: false
         val upright = if (degrees == 0 && !flipped) decoded else {

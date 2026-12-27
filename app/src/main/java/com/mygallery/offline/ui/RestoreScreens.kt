@@ -67,9 +67,12 @@ private class RestoreDraft {
     var picking by mutableStateOf(false)
 }
 
+/** A back-up file and destination already chosen, so only the password and names are left. */
+class RestorePreset(val file: File, val password: String, val parent: File)
+
 /** Choose a .mzs, enter its password, name the albums, choose where to extract. */
 @Composable
-fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, onClose: () -> Unit, showHidden: Boolean = false, onDone: (RestoreResult) -> Unit) {
+fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, onClose: () -> Unit, showHidden: Boolean = false, preset: RestorePreset? = null, onDone: (RestoreResult) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // a fresh draft for each opening, kept while the window slides away
@@ -77,19 +80,38 @@ fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, on
     var wasOpen by remember { mutableStateOf(false) }
     if (open != wasOpen) {
         wasOpen = open
-        if (open) draft = RestoreDraft()
+        if (open) draft = RestoreDraft().apply { if (preset != null) { file = preset.file; password = preset.password } }
     }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
 
+    fun extract(parent: File) {
+        val source = draft.file
+        val contents = draft.contents
+        if (source == null || contents == null || progress != null) return
+        val password = draft.password
+        val names = draft.names.toList()
+        progress = 0 to contents.items.size
+        job = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    BackupArchive.restore(context, source, password, contents, names, parent, { ensureActive() }) { done, total -> progress = done to total }
+                }
+                onDone(result)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { toast(failure.message ?: "Restore failed") }
+            finally { progress = null }
+        }
+    }
+
     val file = draft.file
     if (open && file != null) {
         val contents = draft.contents
         val back: () -> Unit = {
             error = null
-            if (busy) Unit else if (contents != null) { draft.contents = null } else { draft.file = null }
+            if (busy) Unit else if (contents != null) { draft.contents = null } else if (preset != null) { onClose() } else { draft.file = null }
         }
         BackHandler(onBack = back)
         var show by remember { mutableStateOf(false) }
@@ -152,12 +174,12 @@ fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, on
                     } else {
                         error = draft.names.firstNotNullOfOrNull { BackupArchive.nameProblem(it) }
                             ?: if (draft.names.map { it.trim().lowercase(Locale.ROOT) }.toSet().size != draft.names.size) "Album names must be different" else null
-                        if (error == null) draft.picking = true
+                        if (error == null) { if (preset != null) extract(preset.parent) else draft.picking = true }
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
-            ) { Text(if (contents == null) "Open" else "Choose folder", fontSize = 16.sp) }
+            ) { Text(if (contents == null) "Open" else if (preset != null) "Add" else "Choose folder", fontSize = 16.sp) }
         }
     }
 
@@ -170,25 +192,7 @@ fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, on
         ) else FolderPicker(
             "Extract", "EXTRACT HERE", draft.contents?.items?.size ?: 0, colors,
             onBack = { draft.picking = false }, onClose = onClose,
-            onConfirm = { parent ->
-                val source = draft.file
-                val contents = draft.contents
-                if (source != null && contents != null && progress == null) {
-                    val password = draft.password
-                    val names = draft.names.toList()
-                    progress = 0 to contents.items.size
-                    job = scope.launch {
-                        try {
-                            val result = withContext(Dispatchers.IO) {
-                                BackupArchive.restore(context, source, password, contents, names, parent, { ensureActive() }) { done, total -> progress = done to total }
-                            }
-                            onDone(result)
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { toast(failure.message ?: "Restore failed") }
-                        finally { progress = null }
-                    }
-                }
-            },
+            onConfirm = { parent -> extract(parent) },
         )
     }
     progress?.let { BackupProgress(it.first, it.second, colors, "Restoring") { job?.cancel() } }

@@ -110,7 +110,7 @@ fun BackupSetupScreen(draft: BackupDraft, itemCount: Int?, colors: BackupColors,
     var show by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Column(Modifier.screen(colors).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Header(if (draft.editing) "Edit back-up" else "Back-up as zip", colors, onClose, onClose)
+        Header(if (draft.editing) "Edit back-up" else "Back-up as Mzs", colors, onClose, onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             if (itemCount != null) Text("$itemCount ${if (itemCount == 1) "item" else "items"}", color = colors.muted, fontSize = 15.sp)
             else Text("Leave the password empty to keep the current one.", color = colors.muted, fontSize = 15.sp)

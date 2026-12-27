@@ -348,7 +348,8 @@ class MainActivity : ComponentActivity() {
                 if (android.os.Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
             }.build(),
         )
-        ShortcutRoute.albumPath = intent?.getStringExtra(EXTRA_ALBUM_PATH)
+        // a rebuilt screen must not follow the launch shortcut again
+        if (savedInstanceState == null) ShortcutRoute.albumPath = intent?.getStringExtra(EXTRA_ALBUM_PATH)
         addOnNewIntentListener { ShortcutRoute.albumPath = it.getStringExtra(EXTRA_ALBUM_PATH) }
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -358,8 +359,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private class KeptScreen(
+    val photos: List<PhotoItem>, val dates: Map<String, Long>, val bin: List<PhotoItem>, val binOrigin: Page,
+    val viewer: List<PhotoItem>, val index: Int, val originId: String?,
+)
+
+/** Holds what is on screen across a rebuild of the activity; in memory only. */
+private object RebuildKeeper {
+    private var kept: KeptScreen? = null
+    fun put(screen: KeptScreen) { kept = screen }
+    fun take(): KeptScreen? = kept.also { kept = null }
+}
+
 @Composable
 private fun GalleryApp() {
+    val kept = remember { RebuildKeeper.take() }
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val repository = remember { GalleryRepository(context) }
@@ -378,8 +392,8 @@ private fun GalleryApp() {
     var splash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var rawPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
-    var metaOverrides by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var rawPhotos by remember { mutableStateOf<List<PhotoItem>>(kept?.photos ?: emptyList()) }
+    var metaOverrides by remember { mutableStateOf<Map<String, Long>>(kept?.dates ?: emptyMap()) }
     LaunchedEffect(Unit) { metaOverrides = withContext(Dispatchers.IO) { com.mygallery.offline.data.MetaDateStore.load(context) } }
     // the date everything is grouped and sorted by: the picture's own taken date, or the file's date
     val photos = remember(rawPhotos, prefs.useMetaDate, metaOverrides) {
@@ -390,7 +404,7 @@ private fun GalleryApp() {
     }
     val ocrContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(photos) { OcrStore.sync(ocrContext, photos) }
-    var binPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var binPhotos by remember { mutableStateOf<List<PhotoItem>>(kept?.bin ?: emptyList()) }
     var skipped by remember { mutableStateOf<List<com.mygallery.offline.data.SkippedFolder>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var scannedOnce by remember { mutableStateOf(false) }
@@ -416,12 +430,12 @@ private fun GalleryApp() {
     val otherOpen = page == Page.OTHER_ALBUMS || (page == Page.SETTINGS && settingsOrigin == Page.OTHER_ALBUMS)
     val otherListState = remember(!otherOpen) { androidx.compose.foundation.lazy.LazyListState() }
     val binGridState = remember { androidx.compose.foundation.lazy.grid.LazyGridState() }
-    var binOrigin by remember { mutableStateOf(Page.ALBUMS) }
+    var binOrigin by remember { mutableStateOf(kept?.binOrigin ?: Page.ALBUMS) }
     val selectedPhotos = remember { SnapshotSelectionSet<String>() }
     val selectedAlbums = remember { SnapshotSelectionSet<String>() }
     val measuredTileBounds = remember { mutableMapOf<String, Rect>() }
-    var viewerItems by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
-    var viewerIndex by remember { mutableIntStateOf(0) }
+    var viewerItems by remember { mutableStateOf<List<PhotoItem>>(kept?.viewer ?: emptyList()) }
+    var viewerIndex by remember { mutableIntStateOf(kept?.index ?: 0) }
     val pickContext = LocalContext.current
     // opened by another app to choose a file: a tap returns the photo instead of opening it
     LaunchedEffect(viewerItems) {
@@ -441,7 +455,7 @@ private fun GalleryApp() {
         activity.finish()
     }
     var reveal by remember { mutableStateOf<RevealRequest?>(null) }
-    var viewerOriginId by remember { mutableStateOf<String?>(null) }
+    var viewerOriginId by remember { mutableStateOf<String?>(kept?.originId) }
     var viewerOriginTop by remember { mutableFloatStateOf(Float.NaN) }
     var viewerCurrentId by remember { mutableStateOf<String?>(null) }
     // All Photos: two swipeable pages, each with its own scroll position and tile positions
@@ -510,6 +524,13 @@ private fun GalleryApp() {
     var issues by remember { mutableStateOf<List<BackupIssue>>(emptyList()) }
     var issueBusy by remember { mutableStateOf(false) }
     var issueTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (activity != null && !activity.isFinishing) {
+                RebuildKeeper.put(KeptScreen(rawPhotos, metaOverrides, binPhotos, binOrigin, viewerItems, viewerIndex, viewerOriginId))
+            }
+        }
+    }
     var showIssues by remember { mutableStateOf(false) }
     var syncQueue by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     // ask about anything automatic sync had to leave for the user
@@ -1426,7 +1447,7 @@ private fun GalleryApp() {
                                 }
                                 sheet = null
                             }
-                            SheetRow(if (linkedBackups.isEmpty()) "Back-up as zip" else "Back-up", onClick = {
+                            SheetRow(if (linkedBackups.isEmpty()) "Back-up as Mzs" else "Back-up", onClick = {
                                 if (linkedBackups.isEmpty()) newBackup()
                                 else {
                                     manageDirs = selectedFolders
@@ -2683,10 +2704,19 @@ private fun PhotoTile(item: PhotoItem, selected: Boolean, showCheckbox: Boolean,
             if (isVideo) Box(Modifier.align(Alignment.Center).size(30.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
             }
+            val binnedAt = item.trashedAtMillis
+            if (item.isTrashed && binnedAt != null) {
+                val day = 24L * 60L * 60L * 1000L
+                val left = ((binnedAt + GalleryRepository.BIN_RETENTION_MILLIS - System.currentTimeMillis() + day - 1) / day).coerceAtLeast(1L)
+                Text(
+                    if (left == 1L) "1 Day" else "$left Days", color = Color.White, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(if (selected) 10.dp else 4.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x99000000)).padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
             val length = duration
             if (isVideo && length != null) Text(
                 VideoDurations.label(length), color = Color.White, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1,
-                modifier = Modifier.align(if (showCheckbox) Alignment.BottomStart else Alignment.BottomEnd).padding(if (selected) 10.dp else 4.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x99000000)).padding(horizontal = 4.dp, vertical = 1.dp),
+                modifier = Modifier.align(if (item.isTrashed) { if (showCheckbox) Alignment.TopStart else Alignment.BottomEnd } else if (showCheckbox) Alignment.BottomStart else Alignment.BottomEnd).padding(if (selected) 10.dp else 4.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x99000000)).padding(horizontal = 4.dp, vertical = 1.dp),
             )
             if (showCheckbox) {
                 Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(RoundedCornerShape(5.dp)).border(2.dp, Color.White, RoundedCornerShape(5.dp)).background(if (selected) accent else Color.Transparent), contentAlignment = Alignment.Center) {
@@ -3209,6 +3239,22 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
         }
         Divider(color = line)
         SettingsSection("Library", accent)
+        val settingsContext = LocalContext.current
+        val opener = remember { android.content.ComponentName(settingsContext, com.mygallery.offline.ui.BackupViewActivity::class.java) }
+        var opensMzs by remember {
+            mutableStateOf(settingsContext.packageManager.getComponentEnabledSetting(opener) != android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
+        }
+        SettingsRow("Open .mzs back-ups from File Manager", textColor, muted, "Off: use Add album > From Back-Up") {
+            androidx.compose.material3.Switch(checked = opensMzs, onCheckedChange = { on ->
+                opensMzs = on
+                settingsContext.packageManager.setComponentEnabledSetting(
+                    opener,
+                    if (on) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP,
+                )
+            })
+        }
+        Divider(color = line)
         SettingsRow("Display Hidden Folders", textColor, muted, "In the back-up folder picker only") {
             androidx.compose.material3.Switch(checked = prefs.showHiddenFolders, onCheckedChange = onShowHidden)
         }

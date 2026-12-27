@@ -24,6 +24,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -379,6 +380,13 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
                 val both = WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
                 TargetTab(Icons.AutoMirrored.Filled.ExitToApp, "Set as both", target == both) { target = both }
             }
+        }
+    }
+    // covers the editor while the phone applies the picture
+    if (busy) Box(Modifier.fillMaxSize().background(Color(0xCC000000)).pointerInput(Unit) { detectTapGestures { } }, Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            androidx.compose.material3.CircularProgressIndicator(color = Color.White)
+            Text("Setting wallpaper…", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 16.dp))
         }
     }
 }

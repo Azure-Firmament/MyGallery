@@ -474,7 +474,7 @@ private fun GalleryApp() {
     }
     var albumFromRecent by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(page) { if (page == Page.PHOTOS || page == Page.ALBUMS) albumFromRecent = false }
-    fun backToRecent() { albumFromRecent = false; reveal = null; albumPath = "__ALL__"; albumTitle = "All Photos" }
+    fun backToRecent() { albumFromRecent = false; reveal = null; albumPath = "__ALL__"; albumTitle = "All" }
     LaunchedEffect(viewerItems, viewerIndex) { viewerItems.getOrNull(viewerIndex)?.id?.let { viewerCurrentId = it } }
     val viewerActive = viewerItems.isNotEmpty() && page != Page.MOVE_COPY
     // the whole app stays upright; only the viewer may follow the device's rotation
@@ -1060,7 +1060,7 @@ private fun GalleryApp() {
                                     if (selectedAlbums.isNotEmpty()) {
                                         if (entry.path.isNotEmpty()) { if (entry.path in selectedAlbums) selectedAlbums.remove(entry.path) else selectedAlbums.add(entry.path) }
                                     } else if (entry.id == GalleryAlbumIds.ALL_PHOTOS) {
-                                        allRecent = false; allVisit++; albumPath = "__ALL__"; albumTitle = "All Photos"; albumParentOther = false; page = Page.ALBUM
+                                        allRecent = false; allVisit++; albumPath = "__ALL__"; albumTitle = "All"; albumParentOther = false; page = Page.ALBUM
                                     } else {
                                         albumPath = entry.path; albumTitle = entry.name; albumParentOther = fromOther; page = Page.ALBUM
                                     }
@@ -1088,7 +1088,7 @@ private fun GalleryApp() {
                                     photos = list, columns = prefs.columns, selected = selectedPhotos, recent = tab == 1,
                                     hiddenIds = hiddenPhotoIds,
                                     onTileBounds = { id, bounds -> if (bounds == null) allBounds[tab].remove(id) else allBounds[tab][id] = bounds },
-                                    selectionMode = selectMode || selectedPhotos.isNotEmpty(), peek = peek, canGlide = glideArmed, onEmptyLong = ::startSelect, onEmptyTap = ::clearSelection, topSpacer = statusInset + 116.dp,
+                                    selectionMode = selectMode || selectedPhotos.isNotEmpty(), peek = peek, canGlide = glideArmed, onEmptyLong = ::startSelect, onEmptyTap = ::clearSelection, topSpacer = statusInset + 64.dp,
                                     bottomSpace = if (selectMode || selectedPhotos.isNotEmpty()) 78.dp else 16.dp,
                                     muted = muted, textColor = textColor, accent = accent, line = line,
                                     onEnlarge = { item -> viewerItems = list; viewerIndex = list.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false },
@@ -1235,7 +1235,7 @@ private fun GalleryApp() {
                     if (page in setOf(Page.ALBUM, Page.OTHER_ALBUMS, Page.SETTINGS, Page.BIN, Page.CLEANUP) && !selectionMode) SubPageHeader(
                         title = when (page) { Page.ALBUM -> albumTitle; Page.OTHER_ALBUMS -> "Other Albums"; Page.SETTINGS -> "Settings"; Page.BIN -> "Bin"; Page.CLEANUP -> when (CleanupStore.open) { CleanupKind.DUPLICATES -> "Duplicates"; CleanupKind.SIMILAR -> "Similar images"; null -> "Cleanup Suggestions" }; else -> "" },
                         showGrid = page == Page.ALBUM || page == Page.BIN, textColor = textColor,
-                        overlay = page == Page.OTHER_ALBUMS || (page == Page.ALBUM && albumPath != "__ALL__"), onBack = {
+                        overlay = page == Page.OTHER_ALBUMS || page == Page.ALBUM, onBack = {
                             when (page) {
                                 Page.BIN -> page = binOrigin
                                 Page.CLEANUP -> if (CleanupStore.open != null) CleanupStore.open = null else page = Page.ALBUMS
@@ -1302,10 +1302,10 @@ private fun GalleryApp() {
                             }
                         },
                     )
-                    if (page == Page.ALBUM && albumPath == "__ALL__") AllPhotosTabs(
-                        pager = allPagerState, dark = dark, track = surfaceColor, textColor = textColor,
+                    if (page == Page.ALBUM && albumPath == "__ALL__" && !selectionMode) AllPhotosTabs(
+                        pager = allPagerState, dark = dark,
                         onPick = { index -> clearSelection(); scope.launch { allPagerState.animateScrollToPage(index, animationSpec = tween(450)) } },
-                        modifier = Modifier.padding(top = statusInset + 64.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = statusInset + 14.5.dp),
                     )
                     storageError?.let { Text(it, color = Danger, modifier = Modifier.align(Alignment.Center).padding(24.dp)) }
                     if (toastMessage != null) Text(toastMessage!!, color = textColor, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 84.dp).clip(RoundedCornerShape(30.dp)).background(Color(0xFF333333)).padding(horizontal = 16.dp, vertical = 9.dp))
@@ -2757,7 +2757,7 @@ private fun AlbumListScreen(externalState: androidx.compose.foundation.lazy.Lazy
     val dockEntries = remember(entries, regular, dockOrder, manualOrder, sortId, inOtherScreen) {
         if (inOtherScreen) emptyList<AlbumEntry>() else {
             val matching = dockOrder.mapNotNull { id -> if (id == GalleryAlbumIds.ALL_PHOTOS) null else regular.firstOrNull { it.id == id || id in it.folders } }
-            (listOf(AlbumEntry(GalleryAlbumIds.ALL_PHOTOS, "All Photos", "__ALL__", emptyList())) + (if (sortId == GalleryAlbumSortIds.MANUAL) matching else sortSection(matching)).distinctBy { it.id })
+            (listOf(AlbumEntry(GalleryAlbumIds.ALL_PHOTOS, "All", "__ALL__", emptyList())) + (if (sortId == GalleryAlbumSortIds.MANUAL) matching else sortSection(matching)).distinctBy { it.id })
         }
     }
     val undocked = remember(regular, dockEntries) { regular.filterNot { e -> dockEntries.any { it.path == e.path } } }
@@ -4059,20 +4059,22 @@ private fun groupRecent(items: List<PhotoItem>): List<PhotoGroup> {
 }
 
 @Composable
-private fun AllPhotosTabs(pager: androidx.compose.foundation.pager.PagerState, dark: Boolean, track: Color, textColor: Color, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(52.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 16.dp, vertical = 6.dp)) {
-        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(track).padding(3.dp)) {
-            val half = maxWidth / 2
-            // the chosen chip follows the finger, like the Photos/Albums switcher
-            Box(
-                Modifier.offset { IntOffset((half.toPx() * (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, 1f)).roundToInt(), 0) }
-                    .width(half).fillMaxHeight().clip(RoundedCornerShape(10.dp)).background(if (dark) Color(0xFF3A3A3A) else Color.White),
-            )
-            Row(Modifier.fillMaxSize()) {
-                listOf("All", "Recent").forEachIndexed { index, label ->
-                    Box(Modifier.weight(1f).fillMaxHeight().clickable(interactionSource = null, indication = null) { onPick(index) }, contentAlignment = Alignment.Center) {
-                        Text(label, color = textColor, fontSize = 15.sp, fontWeight = if (pager.currentPage == index) FontWeight.SemiBold else FontWeight.Normal)
-                    }
+private fun AllPhotosTabs(pager: androidx.compose.foundation.pager.PagerState, dark: Boolean, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val track = if (dark) Color.Black.copy(alpha = .55f) else Color(0xE6DDDDE0)
+    val thumb = if (dark) Color.White.copy(alpha = .17f) else Color.White
+    val edge = if (dark) Color.White.copy(alpha = .22f) else Color.Black.copy(alpha = .08f)
+    val on = if (dark) Color.White else Color.Black
+    val off = if (dark) Color(0xFFB4B4B8) else Color(0xFF5F5F64)
+    Box(modifier.width(128.dp).height(35.dp).clip(RoundedCornerShape(50)).background(track).padding(2.dp)) {
+        // the chosen chip follows the finger, like the Photos/Albums switcher
+        Box(
+            Modifier.offset { IntOffset((62.dp.toPx() * (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, 1f)).roundToInt(), 0) }
+                .width(62.dp).fillMaxHeight().clip(RoundedCornerShape(50)).background(thumb).border(1.dp, edge, RoundedCornerShape(50)),
+        )
+        Row(Modifier.fillMaxSize()) {
+            listOf("All", "Recent").forEachIndexed { index, label ->
+                Box(Modifier.width(62.dp).fillMaxHeight().clickable(interactionSource = null, indication = null) { onPick(index) }, contentAlignment = Alignment.Center) {
+                    Text(label, color = if (pager.currentPage == index) on else off, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
         }

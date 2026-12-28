@@ -90,6 +90,7 @@
         </activity>
         <activity
             android:name=".ui.PhotoEditorActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.Material.NoActionBar" />

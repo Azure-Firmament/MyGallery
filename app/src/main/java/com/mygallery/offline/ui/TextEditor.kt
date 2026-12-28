@@ -24,6 +24,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -326,6 +331,97 @@ internal fun TextScreen(
             detectTapGestures(onPress = { comparing = true; tryAwaitRelease(); comparing = false })
         }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Compare, "Hold to see original", tint = Color.White, modifier = Modifier.size(px(52))) }
 
+        // Text entry screen: opened by tapping a box.
+        var editTab by remember { mutableIntStateOf(0) }
+        val keyboard = LocalSoftwareKeyboardController.current
+        val focus = LocalFocusManager.current
+        val field = remember { FocusRequester() }
+        var before by remember { mutableStateOf<Label?>(null) }
+        fun finish() {
+            keyboard?.hide()
+            focus.clearFocus()
+            picking = false
+            typing = false
+        }
+        BackHandler(enabled = typing) {
+            before?.let { old -> update { old } }
+            finish()
+        }
+        LaunchedEffect(typing) {
+            if (typing) {
+                editTab = 0
+                before = labels.getOrNull(chosen)
+            }
+        }
+        if (typing && label != null) {
+            Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } })
+            val lifted = max(0f, label.y * fh - 870 * unit)
+            Canvas(Modifier.offset(y = px(132)).fillMaxWidth().height(px(1045)).clipToBounds().pointerInput(picking, lifted) {
+                detectTapGestures { p ->
+                    if (picking && fit > 0f) {
+                        val x = ((p.x - origin.x) / fit).toInt().coerceIn(0, picture.width - 1)
+                        val y = ((p.y + lifted) / fit).toInt().coerceIn(0, picture.height - 1)
+                        paintWith(picture.getPixel(x, y))
+                        picking = false
+                    }
+                }
+            }) {
+                drawIntoCanvas {
+                    val c = it.nativeCanvas
+                    c.save()
+                    c.translate(origin.x, -lifted)
+                    c.clipRect(0f, 0f, fw, fh)
+                    c.drawBitmap(picture, null, RectF(0f, 0f, fw, fh), Paint(Paint.FILTER_BITMAP_FLAG))
+                    c.drawColor(0x80000000.toInt())
+                    paintLabels(c, labels, fw, fh, true)
+                    c.restore()
+                }
+            }
+            Box(at(55, 116, 84, 84).clickable {
+                before?.let { old -> update { old } }
+                finish()
+            }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ArrowBackIosNew, "Back", tint = Color.White, modifier = Modifier.size(px(48))) }
+            Box(at(72, 1266, 772, 96).background(Color(0xFF262626), RoundedCornerShape(px(24)))) {
+                Box(Modifier.align(Alignment.CenterStart).padding(start = px(26), end = px(100))) {
+                    if (label.text.isEmpty()) Text("Tap to enter", color = Color(0xFFE6E6E6), fontSize = sp(40))
+                    BasicTextField(
+                        value = label.text, onValueChange = { typed -> update { it.copy(text = typed) } }, maxLines = 2,
+                        textStyle = TextStyle(color = Color.White, fontSize = sp(40)), cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth().focusRequester(field).onFocusChanged { if (it.isFocused) editTab = 0 },
+                    )
+                }
+                Box(Modifier.align(Alignment.CenterEnd).padding(end = px(33)).size(px(44)).clip(CircleShape).background(Color(0xFF474747))
+                    .clickable { update { it.copy(text = "") } }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Close, "Clear", tint = Color(0xFFBDBDBD), modifier = Modifier.size(px(30)))
+                }
+            }
+            Box(at(876, 1268, 160, 96).clickable { finish() }, contentAlignment = Alignment.Center) {
+                Text("Done", color = accent, fontSize = sp(44), fontWeight = FontWeight.Medium)
+            }
+            listOf("Keyboards" to 454, "Style" to 681).forEachIndexed { i, (name, x) ->
+                Box(at(x - 115, 1420, 230, 90).clickable {
+                    editTab = i
+                    if (i == 0) {
+                        field.requestFocus()
+                        keyboard?.show()
+                    } else {
+                        keyboard?.hide()
+                        focus.clearFocus()
+                    }
+                }, contentAlignment = Alignment.Center) {
+                    Text(name, color = if (editTab == i) Color.White else Color(0xFF737373), fontSize = sp(44), fontWeight = FontWeight.Medium)
+                }
+                if (editTab == i) Box(at(x - if (i == 0) 75 else 40, 1457, if (i == 0) 150 else 80, 8).background(accent, CircleShape))
+            }
+            // Composed after the field, so the focus request has a target.
+            LaunchedEffect(Unit) {
+                field.requestFocus()
+                keyboard?.show()
+            }
+        }
+
+        // The style panel sits 133 px higher on the text entry screen.
+        if (!typing || editTab == 1) Box(Modifier.fillMaxSize().offset(y = px(if (typing) -133 else 0))) {
         @Composable
         fun word(name: String, x: Int, y: Int, w: Int, on: Boolean, big: Int, action: () -> Unit) {
             Box(at(x - w / 2, y, w, 80).clickable(onClick = action), contentAlignment = Alignment.Center) {
@@ -367,7 +463,7 @@ internal fun TextScreen(
                 }
                 Box(round.background(Brush.sweepGradient(listOf(Color(0xFF9EE6B0), Color(0xFFA9B8F0), Color(0xFFE88CC0), Color(0xFFF2C070), Color(0xFFE6F080), Color(0xFF9EE6B0)))).clickable { wheel = true })
                 Box(Modifier.size(px(3), px(34)).background(Color(0xFF737373)))
-                for (value in listOf(0xFFE6E6E6, 0xFF000000, 0xFFDA565B, 0xFFEE9446, 0xFF83C062, 0xFF5295E8, 0xFFCA86F8, 0xFFF6D3BA, 0xFFB8C4F8)) {
+                for (value in listOf(0xFFE6E6E6, 0xFF000000, 0xFFDA565B, 0xFFEE9446, 0xFF83C062, 0xFF5295E8, 0xFFCA86F8, 0xFFF6D3BA, 0xFFB8C4F8, 0xFFBDE9FF)) {
                     val argb = value.toInt()
                     val on = l.colors[slot] == argb
                     // Tapping the chosen colour again removes that layer (not for the text itself).
@@ -429,6 +525,9 @@ internal fun TextScreen(
             }
         }
 
+        }
+
+        if (!typing) {
         Box(at(63, 2281, 84, 84).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.Close, "Discard", tint = Color.White, modifier = Modifier.size(px(62)))
         }
@@ -436,16 +535,7 @@ internal fun TextScreen(
         Box(at(933, 2281, 84, 84).clickable { onDone(labels.filter { it.text.isNotBlank() }) }, contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.Check, "Apply", tint = Color.White, modifier = Modifier.size(px(68)))
         }
-    }
-    if (wheel) ColourDialog(Color.White, accent, { wheel = false }) { paintWith(it.toArgb()); wheel = false }
-    if (typing && label != null) Dialog(onDismissRequest = { typing = false }) {
-        Column(Modifier.fillMaxWidth().background(Color(0xFF262626), RoundedCornerShape(24.dp)).padding(20.dp), horizontalAlignment = Alignment.End) {
-            BasicTextField(
-                value = label.text, onValueChange = { typed -> update { it.copy(text = typed) } },
-                textStyle = TextStyle(color = Color.White), cursorBrush = SolidColor(accent),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
-            )
-            TextButton(onClick = { typing = false }) { Text("OK", color = accent) }
         }
     }
+    if (wheel) ColourDialog(Color.White, accent, { wheel = false }) { paintWith(it.toArgb()); wheel = false }
 }

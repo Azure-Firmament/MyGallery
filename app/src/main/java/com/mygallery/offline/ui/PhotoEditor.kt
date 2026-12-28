@@ -180,8 +180,8 @@ private fun placement(source: Bitmap, e: Edit): Pair<Matrix, android.graphics.Po
     return m to android.graphics.PointF(e.crop.width * w / scale, e.crop.height * h / scale)
 }
 
-private fun export(file: File, quarter: Int, mirror: Boolean, angle: Float, crop: Rect, doodles: List<Doodle>, labels: List<Label>): File {
-    val base = orient(withDoodles(load(file, 6000), doodles), quarter, mirror)
+private fun export(file: File, quarter: Int, mirror: Boolean, angle: Float, crop: Rect, doodles: List<Doodle>, labels: List<Label>, mosaics: List<Doodle>): File {
+    val base = orient(withDoodles(withMosaic(load(file, 6000), mosaics), doodles), quarter, mirror)
     val w = base.width.toFloat()
     val h = base.height.toFloat()
     val scale = coverScale(crop, w, h, angle)
@@ -215,7 +215,7 @@ private fun export(file: File, quarter: Int, mirror: Boolean, angle: Float, crop
 private val Card = Color(0xFF262626)
 private val Idle = Color(0xFFA8A8A8)
 
-private data class Edit(val quarter: Int, val mirror: Boolean, val angle: Float, val choice: String, val crop: Rect, val doodles: List<Doodle> = emptyList(), val labels: List<Label> = emptyList())
+private data class Edit(val quarter: Int, val mirror: Boolean, val angle: Float, val choice: String, val crop: Rect, val doodles: List<Doodle> = emptyList(), val labels: List<Label> = emptyList(), val mosaics: List<Doodle> = emptyList())
 
 /** Line icons drawn on a 64-unit square, in reference-screenshot pixels. */
 internal fun DrawScope.glyph(name: String, color: Color) {
@@ -279,7 +279,9 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
             onClose()
         } else source = loaded
     }
-    val shown = remember(source, edit.doodles) { source?.let { withDoodles(it, edit.doodles) } }
+    val covered = remember(source, edit.mosaics) { source?.let { withMosaic(it, edit.mosaics) } }
+    val shown = remember(covered, edit.doodles) { covered?.let { withDoodles(it, edit.doodles) } }
+    var tiling by remember { mutableStateOf(false) }
     val base = remember(shown, edit.quarter, edit.mirror) { shown?.let { orient(it, edit.quarter, edit.mirror) } }
     var doodling by remember { mutableStateOf(false) }
     var texting by remember { mutableStateOf(false) }
@@ -306,8 +308,15 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
     }
 
     val photo = source
-    if (doodling && photo != null) {
-        DoodleScreen(photo, edit.doodles, Accent, placement(photo, edit), { doodling = false }) {
+    if (tiling && photo != null) {
+        MosaicScreen(photo, edit.doodles, edit.mosaics, Accent, placement(photo, edit), { tiling = false }) {
+            change(edit.copy(mosaics = it))
+            tiling = false
+        }
+        return
+    }
+    if (doodling && photo != null && covered != null) {
+        DoodleScreen(covered, photo, edit.doodles, Accent, placement(photo, edit), { doodling = false }) {
             change(edit.copy(doodles = it))
             doodling = false
         }
@@ -345,7 +354,7 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
                 saving = true
                 scope.launch {
                     val e = edit
-                    val saved = withContext(Dispatchers.IO) { runCatching { export(file, e.quarter, e.mirror, e.angle, e.crop, e.doodles, e.labels) } }
+                    val saved = withContext(Dispatchers.IO) { runCatching { export(file, e.quarter, e.mirror, e.angle, e.crop, e.doodles, e.labels, e.mosaics) } }
                     saved.onSuccess {
                         MediaScannerConnection.scanFile(context, arrayOf(it.absolutePath), null, null)
                         Toast.makeText(context, "Saved as ${it.name}", Toast.LENGTH_SHORT).show()
@@ -529,6 +538,7 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
                     Modifier.clickable {
                         if (name == "Doodle") doodling = source != null
                         else if (name == "Text") texting = source != null
+                        else if (name == "Mosaic") tiling = source != null
                         else if (name != "Crop") Toast.makeText(context, "$name is coming later", Toast.LENGTH_SHORT).show()
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,

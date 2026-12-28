@@ -48,7 +48,7 @@ private const val ERASER = -1
 /** Points and width are fractions of the photo's width, so preview and export match. */
 data class Doodle(val brush: Int, val color: Int, val width: Float, val points: List<PointF>)
 
-internal fun paintDoodles(canvas: android.graphics.Canvas, doodles: List<Doodle>, w: Float, h: Float) {
+internal fun paintDoodles(canvas: android.graphics.Canvas, doodles: List<Doodle>, w: Float, h: Float, effects: List<Shader> = emptyList()) {
     canvas.save()
     canvas.clipRect(0f, 0f, w, h)
     canvas.saveLayer(0f, 0f, w, h, null)
@@ -101,6 +101,10 @@ internal fun paintDoodles(canvas: android.graphics.Canvas, doodles: List<Doodle>
                 shader.setLocalMatrix(Matrix().apply { setScale(max(0.1f, width / 24), max(0.1f, width / 24)) })
                 paint.shader = shader
             }
+            in 10..13 -> {
+                paint.shader = effects.getOrNull(d.brush - 10)
+                paint.isFilterBitmap = d.brush != 11
+            }
             4 -> paint.pathEffect = DashPathEffect(floatArrayOf(width * 0.7f, width * 2f), 0f)
         }
         canvas.drawPath(path, paint)
@@ -118,7 +122,7 @@ internal fun withDoodles(source: Bitmap, doodles: List<Doodle>): Bitmap {
 
 @Composable
 internal fun DoodleScreen(
-    source: Bitmap, initial: List<Doodle>, accent: Color,
+    source: Bitmap, original: Bitmap, initial: List<Doodle>, accent: Color,
     place: Pair<Matrix, PointF>, onClose: () -> Unit, onDone: (List<Doodle>) -> Unit,
 ) {
     var doodles by remember { mutableStateOf(initial) }
@@ -179,8 +183,8 @@ internal fun DoodleScreen(
         ) {
             if (area == IntSize.Zero) return@Canvas
             val (matrix, out) = place
-            val w = if (comparing) source.width.toFloat() else out.x
-            val h = if (comparing) source.height.toFloat() else out.y
+            val w = if (comparing) original.width.toFloat() else out.x
+            val h = if (comparing) original.height.toFloat() else out.y
             val fit = min((area.width - 110 * unit) / w, area.height / h)
             drawIntoCanvas {
                 val c = it.nativeCanvas
@@ -189,7 +193,7 @@ internal fun DoodleScreen(
                 c.scale(fit, fit)
                 c.clipRect(0f, 0f, w, h)
                 if (!comparing) c.concat(matrix)
-                c.drawBitmap(source, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                c.drawBitmap(if (comparing) original else source, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
                 if (!comparing) paintDoodles(c, doodles + listOfNotNull(live), source.width.toFloat(), source.height.toFloat())
                 c.restore()
             }

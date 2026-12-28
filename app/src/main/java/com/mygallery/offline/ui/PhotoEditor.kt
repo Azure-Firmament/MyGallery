@@ -524,7 +524,7 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
         }
 
         val tools = listOf(
-            "AI Erase" to Icons.Outlined.AutoFixHigh, "Crop" to Icons.Outlined.CropRotate, "Doodle" to Icons.Outlined.DriveFileRenameOutline,
+            "Crop" to Icons.Outlined.CropRotate, "Doodle" to Icons.Outlined.DriveFileRenameOutline,
             "Text" to Icons.Outlined.TextFields, "Mosaic" to Icons.Outlined.BlurOn,
         )
         // SpaceEvenly makes both edge gaps equal.

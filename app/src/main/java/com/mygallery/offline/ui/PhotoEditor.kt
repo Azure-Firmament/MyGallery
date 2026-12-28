@@ -180,7 +180,7 @@ private fun placement(source: Bitmap, e: Edit): Pair<Matrix, android.graphics.Po
     return m to android.graphics.PointF(e.crop.width * w / scale, e.crop.height * h / scale)
 }
 
-private fun export(file: File, quarter: Int, mirror: Boolean, angle: Float, crop: Rect, doodles: List<Doodle>): File {
+private fun export(file: File, quarter: Int, mirror: Boolean, angle: Float, crop: Rect, doodles: List<Doodle>, labels: List<Label>): File {
     val base = orient(withDoodles(load(file, 6000), doodles), quarter, mirror)
     val w = base.width.toFloat()
     val h = base.height.toFloat()
@@ -194,6 +194,8 @@ private fun export(file: File, quarter: Int, mirror: Boolean, angle: Float, crop
     canvas.rotate(angle, w / 2, h / 2)
     canvas.scale(scale, scale, w / 2, h / 2)
     canvas.drawBitmap(base, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+    canvas.setMatrix(Matrix())
+    paintLabels(canvas, labels, out.width.toFloat(), out.height.toFloat())
     val png = file.extension.lowercase() == "png"
     val ext = if (png) "png" else "jpg"
     var n = 1
@@ -213,7 +215,7 @@ private fun export(file: File, quarter: Int, mirror: Boolean, angle: Float, crop
 private val Card = Color(0xFF262626)
 private val Idle = Color(0xFFA8A8A8)
 
-private data class Edit(val quarter: Int, val mirror: Boolean, val angle: Float, val choice: String, val crop: Rect, val doodles: List<Doodle> = emptyList())
+private data class Edit(val quarter: Int, val mirror: Boolean, val angle: Float, val choice: String, val crop: Rect, val doodles: List<Doodle> = emptyList(), val labels: List<Label> = emptyList())
 
 /** Line icons drawn on a 64-unit square, in reference-screenshot pixels. */
 internal fun DrawScope.glyph(name: String, color: Color) {
@@ -280,6 +282,7 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
     val shown = remember(source, edit.doodles) { source?.let { withDoodles(it, edit.doodles) } }
     val base = remember(shown, edit.quarter, edit.mirror) { shown?.let { orient(it, edit.quarter, edit.mirror) } }
     var doodling by remember { mutableStateOf(false) }
+    var texting by remember { mutableStateOf(false) }
 
     fun ratioOf(name: String, b: Bitmap): Float? = when (name) {
         "Original" -> b.width.toFloat() / b.height
@@ -311,6 +314,21 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
         return
     }
 
+    if (texting && photo != null && shown != null) {
+        val picture = remember {
+            val (matrix, size) = placement(photo, edit)
+            Bitmap.createBitmap(max(1, size.x.roundToInt()), max(1, size.y.roundToInt()), Bitmap.Config.ARGB_8888).also {
+                android.graphics.Canvas(it).drawBitmap(shown, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+            }
+        }
+        val second = if (prefs.dynamicColors && Build.VERSION.SDK_INT >= 31) dynamicDarkColorScheme(context).tertiary else Color(0xFF9CC0F5)
+        TextScreen(picture, photo, edit.labels, Accent, second, { texting = false }) {
+            change(edit.copy(labels = it))
+            texting = false
+        }
+        return
+    }
+
     // Everything below is measured in pixels of the 1080-wide reference screenshot.
     val unit = (if (root.width == 0) 1080 else root.width) / 1080f
     fun px(v: Int) = with(density) { (v * unit).toDp() }
@@ -327,7 +345,7 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
                 saving = true
                 scope.launch {
                     val e = edit
-                    val saved = withContext(Dispatchers.IO) { runCatching { export(file, e.quarter, e.mirror, e.angle, e.crop, e.doodles) } }
+                    val saved = withContext(Dispatchers.IO) { runCatching { export(file, e.quarter, e.mirror, e.angle, e.crop, e.doodles, e.labels) } }
                     saved.onSuccess {
                         MediaScannerConnection.scanFile(context, arrayOf(it.absolutePath), null, null)
                         Toast.makeText(context, "Saved as ${it.name}", Toast.LENGTH_SHORT).show()
@@ -401,6 +419,13 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
             drawRect(shade, Offset(0f, box.bottom), Size(size.width, size.height - box.bottom))
             drawRect(shade, Offset(0f, box.top), Size(box.left, box.height))
             drawRect(shade, Offset(box.right, box.top), Size(size.width - box.right, box.height))
+            drawIntoCanvas {
+                val c = it.nativeCanvas
+                c.save()
+                c.translate(box.left, box.top)
+                paintLabels(c, edit.labels, box.width, box.height)
+                c.restore()
+            }
             drawRect(Accent, box.topLeft, box.size, style = Stroke(3 * unit))
             if (adjusting) for (i in 1..2) {
                 val gx = box.left + box.width * i / 3
@@ -503,6 +528,7 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
                 Column(
                     Modifier.clickable {
                         if (name == "Doodle") doodling = source != null
+                        else if (name == "Text") texting = source != null
                         else if (name != "Crop") Toast.makeText(context, "$name is coming later", Toast.LENGTH_SHORT).show()
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,

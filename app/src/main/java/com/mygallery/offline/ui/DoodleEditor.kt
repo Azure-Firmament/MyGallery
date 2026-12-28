@@ -272,7 +272,7 @@ internal fun DoodleScreen(
 }
 
 @Composable
-private fun ColourDialog(start: Color, accent: Color, onDismiss: () -> Unit, onPick: (Color) -> Unit) {
+internal fun ColourDialog(start: Color, accent: Color, onDismiss: () -> Unit, onPick: (Color) -> Unit) {
     val hsv = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(start.toArgb(), it) } }
     var picked by remember { mutableStateOf(start) }
     var hex by remember { mutableStateOf("%06X".format(start.toArgb() and 0xFFFFFF)) }

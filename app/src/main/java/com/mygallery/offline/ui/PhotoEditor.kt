@@ -6,6 +6,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.MediaScannerConnection
 import android.os.Bundle
+import android.os.Build
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.ui.graphics.lerp
+import com.mygallery.offline.data.GalleryPreferencesRepository
+import com.mygallery.offline.data.GalleryPrefs
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -56,7 +61,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.*
 
-private val Accent = Color(0xFFFFB2B8)
 
 class PhotoEditorActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -241,6 +245,10 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
     var past by remember { mutableStateOf(listOf<Edit>()) }
     var future by remember { mutableStateOf(listOf<Edit>()) }
     var saving by remember { mutableStateOf(false) }
+    var adjusting by remember { mutableStateOf(false) }
+    val prefs by remember { GalleryPreferencesRepository(context).preferences }.collectAsState(initial = GalleryPrefs())
+    // The editor is always dark: system accent with Dynamic colours on, otherwise the app's blue.
+    val Accent = if (prefs.dynamicColors && Build.VERSION.SDK_INT >= 31) dynamicDarkColorScheme(context).primary else Color(0xFF4A86E8)
     var root by remember { mutableStateOf(IntSize.Zero) }
     var area by remember { mutableStateOf(IntSize.Zero) }
 
@@ -286,7 +294,7 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
             Icon(Icons.Outlined.Close, "Close", tint = Color.White, modifier = Modifier.size(px(60)))
         }
         Box(
-            at(865, 105, 160, 94).clip(CircleShape).background(Color(0xFF654749)).clickable(enabled = base != null && !saving) {
+            at(865, 105, 160, 94).clip(CircleShape).background(lerp(Color.Black, Accent, 0.4f)).clickable(enabled = base != null && !saving) {
                 saving = true
                 scope.launch {
                     val e = edit
@@ -331,9 +339,10 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
                             hy = if (abs(p.y - t) < reach) -1 else if (abs(p.y - b) < reach) 1 else 0
                             active = p.x in (l - reach)..(r + reach) && p.y in (t - reach)..(b + reach)
                             start = edit
+                            adjusting = active
                         },
-                        onDragEnd = { record(start) },
-                        onDragCancel = { record(start) },
+                        onDragEnd = { adjusting = false; record(start) },
+                        onDragCancel = { adjusting = false; record(start) },
                     ) { pointer, drag ->
                         pointer.consume()
                         if (active) {
@@ -364,6 +373,13 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
             drawRect(shade, Offset(0f, box.top), Size(box.left, box.height))
             drawRect(shade, Offset(box.right, box.top), Size(size.width - box.right, box.height))
             drawRect(Accent, box.topLeft, box.size, style = Stroke(3 * unit))
+            if (adjusting) for (i in 1..2) {
+                val gx = box.left + box.width * i / 3
+                val gy = box.top + box.height * i / 3
+                val line = Color.White.copy(alpha = 0.7f)
+                drawLine(line, Offset(gx, box.top), Offset(gx, box.bottom), 2 * unit)
+                drawLine(line, Offset(box.left, gy), Offset(box.right, gy), 2 * unit)
+            }
             val t = 10 * unit
             val len = 83 * unit
             fun bar(x: Float, y: Float, w: Float, h: Float) = drawRoundRect(Accent, Offset(x, y), Size(w, h), CornerRadius(3 * unit))
@@ -388,7 +404,12 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
                 }) { glyph("redo", if (future.isEmpty()) Color(0xFF4D4D4D) else Color.White) }
 
                 Box(at(340, 122, 400, 56).clickable { change(edit.copy(angle = 0f)) }, contentAlignment = Alignment.Center) {
-                    Text("${edit.angle.roundToInt()}°", color = Color.White, fontSize = text(40), fontWeight = FontWeight.Medium)
+                    // A hidden ° on the left keeps the number itself in the centre.
+                    Row {
+                        Text("°", color = Color.Transparent, fontSize = text(40), fontWeight = FontWeight.Medium)
+                        Text("${edit.angle.roundToInt()}", color = Color.White, fontSize = text(40), fontWeight = FontWeight.Medium)
+                        Text("°", color = Color.White, fontSize = text(40), fontWeight = FontWeight.Medium)
+                    }
                 }
 
                 Box(at(83, 169, 72, 72).clip(CircleShape).background(Card).clickable {
@@ -402,9 +423,9 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
                 Canvas(at(172, 170, 736, 70).clipToBounds().pointerInput(unit) {
                     var start = edit
                     detectHorizontalDragGestures(
-                        onDragStart = { start = edit },
-                        onDragEnd = { record(start) },
-                        onDragCancel = { record(start) },
+                        onDragStart = { start = edit; adjusting = true },
+                        onDragEnd = { adjusting = false; record(start) },
+                        onDragCancel = { adjusting = false; record(start) },
                     ) { pointer, dx ->
                         pointer.consume()
                         edit = edit.copy(angle = (edit.angle - dx / (24.4f * unit)).coerceIn(-45f, 45f))
@@ -440,14 +461,18 @@ private fun PhotoEditor(file: File, onClose: () -> Unit) {
         }
 
         val tools = listOf(
-            "AI Retouch" to Icons.Outlined.AutoFixHigh, "Crop" to Icons.Outlined.CropRotate, "Doodle" to Icons.Outlined.DriveFileRenameOutline,
+            "AI Erase" to Icons.Outlined.AutoFixHigh, "Crop" to Icons.Outlined.CropRotate, "Doodle" to Icons.Outlined.DriveFileRenameOutline,
             "Text" to Icons.Outlined.TextFields, "Mosaic" to Icons.Outlined.BlurOn,
         )
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(px(188))) {
-            tools.forEachIndexed { i, (name, icon) ->
+        // SpaceEvenly makes both edge gaps equal.
+        Row(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().height(px(188)).padding(top = px(10)),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            for ((name, icon) in tools) {
                 val tint = if (name == "Crop") Accent else Idle
                 Column(
-                    at(i * 212 - 19, 10, 212, 140).clickable { if (name != "Crop") Toast.makeText(context, "$name is coming later", Toast.LENGTH_SHORT).show() },
+                    Modifier.clickable { if (name != "Crop") Toast.makeText(context, "$name is coming later", Toast.LENGTH_SHORT).show() },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(icon, null, tint = tint, modifier = Modifier.size(px(70)))

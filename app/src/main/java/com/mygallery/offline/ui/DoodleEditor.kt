@@ -225,7 +225,7 @@ internal fun DoodleScreen(
             }
             Box(at(944, 24, 64, 64).pointerInput(Unit) {
                 detectTapGestures(onPress = { comparing = true; tryAwaitRelease(); comparing = false })
-            }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Compare, "Hold to see original", tint = Color.White, modifier = Modifier.size(px(52))) }
+            }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Compare, "Hold to See Original", tint = Color.White, modifier = Modifier.size(px(52))) }
 
             val swatches = listOf(0xFFF2F2F2, 0xFF000000, 0xFFDA565B, 0xFFEE9446, 0xFF83C062, 0xFF5295E8, 0xFFCA86F8).map { Color(it) }
             swatches.forEachIndexed { i, c ->
@@ -236,7 +236,7 @@ internal fun DoodleScreen(
                 }
             }
             Box(at(795, 189, 58, 58).clip(CircleShape).background(if (picking) accent else Color.White).clickable { picking = !picking; if (brush == ERASER) brush = 0 }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Colorize, "Pick from photo", tint = Color.Black, modifier = Modifier.size(px(38)))
+                Icon(Icons.Outlined.Colorize, "Pick from Photo", tint = Color.Black, modifier = Modifier.size(px(38)))
             }
             Box(at(890, 189, 58, 58).clip(CircleShape).background(Brush.sweepGradient(listOf(Color(0xFF9EE6B0), Color(0xFFA9B8F0), Color(0xFFE88CC0), Color(0xFFF2C070), Color(0xFFE6F080), Color(0xFF9EE6B0))))
                 .clickable { wheel = true; if (brush == ERASER) brush = 0 })

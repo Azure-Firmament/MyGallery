@@ -110,19 +110,19 @@ fun BackupSetupScreen(draft: BackupDraft, itemCount: Int?, colors: BackupColors,
     var show by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Column(Modifier.screen(colors).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Header(if (draft.editing) "Edit back-up" else "Back-up as Mzs", colors, onClose, onClose)
+        Header(if (draft.editing) "Edit Back-Up" else "Back-Up as Mzs", colors, onClose, onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             if (itemCount != null) Text("$itemCount ${if (itemCount == 1) "item" else "items"}", color = colors.muted, fontSize = 15.sp)
             else Text("Leave the password empty to keep the current one.", color = colors.muted, fontSize = 15.sp)
-            Field("File name (${BackupArchive.EXTENSION})", draft.fileName, colors, { draft.fileName = it; error = null })
+            Field("File Name (${BackupArchive.EXTENSION})", draft.fileName, colors, { draft.fileName = it; error = null })
             draft.folderNames.forEachIndexed { index, name ->
-                Field(if (draft.folderNames.size == 1) "Folder name" else "Folder ${index + 1} name", name, colors, { draft.folderNames[index] = it; error = null })
+                Field(if (draft.folderNames.size == 1) "Folder Name" else "Folder ${index + 1} Name", name, colors, { draft.folderNames[index] = it; error = null })
             }
             Field("Password", draft.password, colors, { draft.password = it; error = null }, secret = !show)
-            Field("Repeat password", draft.repeat, colors, { draft.repeat = it; error = null }, secret = !show)
+            Field("Repeat Password", draft.repeat, colors, { draft.repeat = it; error = null }, secret = !show)
             Row(Modifier.fillMaxWidth().clickable { show = !show }, verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = show, onCheckedChange = { show = it }, colors = CheckboxDefaults.colors(checkedColor = colors.accent))
-                Text("Show password", color = colors.text, fontSize = 15.sp)
+                Text("Show Password", color = colors.text, fontSize = 15.sp)
             }
             Text("A forgotten password can't be recovered. Folder names can be seen without it.", color = colors.muted, fontSize = 13.sp)
             error?.let { Text(it, color = Color(0xFFFF6B60), fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
@@ -131,7 +131,7 @@ fun BackupSetupScreen(draft: BackupDraft, itemCount: Int?, colors: BackupColors,
             onClick = { error = draft.problem(); if (error == null) { if (draft.editing) onSave() else draft.picking = true } },
             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
             modifier = Modifier.fillMaxWidth().padding(16.dp),
-        ) { Text(if (draft.editing) "Save" else "Back-up", fontSize = 16.sp) }
+        ) { Text(if (draft.editing) "Save" else "Back-Up", fontSize = 16.sp) }
     }
 }
 
@@ -323,7 +323,7 @@ fun FolderPicker(
             }
         }
         if (creating) NameDialog(
-            title = "New folder", value = newName, onValueChange = { newName = it },
+            title = "New Folder", value = newName, onValueChange = { newName = it },
             surface = colors.surface, textColor = colors.text, accent = colors.accent,
             onCancel = { creating = false },
             onOk = {
@@ -341,7 +341,7 @@ fun FolderPicker(
 }
 
 @Composable
-fun BackupProgress(done: Int, total: Int, colors: BackupColors, verb: String = "Backing up", fraction: Float? = null, onCancel: () -> Unit) {
+fun BackupProgress(done: Int, total: Int, colors: BackupColors, verb: String = "Backing Up", fraction: Float? = null, onCancel: () -> Unit) {
     BackHandler { }
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }

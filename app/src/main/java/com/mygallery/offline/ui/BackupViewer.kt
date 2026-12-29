@@ -330,7 +330,7 @@ private fun BackupAlbum(
             modifier = Modifier.align(Alignment.TopEnd).padding(end = 56.dp, top = titleTop),
         ) { Icon(Icons.Outlined.CheckCircle, "Select", tint = colors.text) }
         IconButton(onClick = { listOpen = false; places = true }, modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = titleTop)) {
-            Icon(Icons.Outlined.Check, "Add to library", tint = colors.text)
+            Icon(Icons.Outlined.Check, "Add to Library", tint = colors.text)
         }
 
         if (listOpen || places) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { listOpen = false; places = false } })
@@ -577,17 +577,17 @@ private fun PhotoPage(backup: StreamBackup, item: StreamItem, active: Boolean, b
                     .background(if (selection.on) Color(0xCC5B9DFF) else Color(0x80333333))
                     .clickable { selection.on = !selection.on; selection.clear() },
                 contentAlignment = Alignment.Center,
-            ) { Icon(TextScanIcon, "Select text", tint = Color.White, modifier = Modifier.size(22.dp)) }
+            ) { Icon(TextScanIcon, "Select Text", tint = Color.White, modifier = Modifier.size(22.dp)) }
         }
         if (found != null && selection.on) Row(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).height(40.dp).clip(RoundedCornerShape(50)).background(Color(0xE6333333)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Select all", color = Color.White, fontSize = 15.sp, modifier = Modifier.clickable { selection.selectAll(found) }.padding(horizontal = 18.dp, vertical = 10.dp))
+            Text("Select All", color = Color.White, fontSize = 15.sp, modifier = Modifier.clickable { selection.selectAll(found) }.padding(horizontal = 18.dp, vertical = 10.dp))
             val canCopy = !selection.isEmpty
             Text("Copy", color = if (canCopy) Color.White else Color(0xFF7A7A7A), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable(enabled = canCopy) {
                 val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Text from image", selection.copied(found)))
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Text from Image", selection.copied(found)))
                 Toast.makeText(context, "Text copied", Toast.LENGTH_SHORT).show()
             }.padding(horizontal = 18.dp, vertical = 10.dp))
         }

@@ -43,9 +43,9 @@ fun IssuesScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = colors.text) }
-                Text("Back-up issues", color = colors.text, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                Text("Back-Up Issues", color = colors.text, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 8.dp))
                 if (issues.isNotEmpty()) TextButton(onClick = { selected = if (chosen.size == issues.size) emptySet() else issues.map { it.id }.toSet() }) {
-                    Text(if (chosen.size == issues.size) "Clear" else "Select all", color = colors.accent)
+                    Text(if (chosen.size == issues.size) "Clear" else "Select All", color = colors.accent)
                 }
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accent)
@@ -70,8 +70,8 @@ fun IssuesScreen(
                                     action(
                                         when (issue.kind) {
                                             IssueKind.PAUSED -> "Reconnect"
-                                            IssueKind.NOT_IN_BACKUP -> "Back up"
-                                            IssueKind.LEFT_OUT -> "Add back"
+                                            IssueKind.NOT_IN_BACKUP -> "Back Up"
+                                            IssueKind.LEFT_OUT -> "Add Back"
                                             else -> "Recover"
                                         },
                                     ) { onResolve(listOf(issue)) }
@@ -96,7 +96,7 @@ fun IssuesScreen(
         }
         SlideUp(visible = locating != null) {
             FolderPicker(
-                "Locate back-up", "", 0, colors, onBack = { locating = null }, onClose = { locating = null }, showHidden = showHidden,
+                "Locate Back-Up", "", 0, colors, onBack = { locating = null }, onClose = { locating = null }, showHidden = showHidden,
                 pickFile = { found ->
                     locating?.let { (issue, resume) -> onLocate(issue, found, resume) }
                     locating = null

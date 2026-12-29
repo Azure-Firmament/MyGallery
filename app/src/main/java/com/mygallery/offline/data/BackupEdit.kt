@@ -37,6 +37,8 @@ object BackupEdit {
         val password = newPassword.ifEmpty { oldPassword }
         val renamed = oldNames.indices.associate { oldNames[it] to names[it] }
         fun moved(entry: String) = renamed.getValue(entry.substringBefore('/')) + "/" + entry.substringAfter('/')
+        // original names as written into the new file, by new entry
+        val written = HashMap<String, String>()
 
         if (names == oldNames && password == oldPassword) {
             if (target.absolutePath != file.absolutePath && !file.renameTo(target)) throw IOException("Couldn't rename the file")
@@ -63,9 +65,12 @@ object BackupEdit {
                                 }
                             }
                             zip.closeEntry()
+                            // an older back-up gets its names from this phone's record
+                            val name = item.name ?: recordedName(record, item.entry)
+                            if (name != null) written[moved(item.entry)] = name
                             manifest.put(
                                 JSONObject().put("entry", moved(item.entry)).put("folder", renamed.getValue(item.folder))
-                                    .put("modified", item.modified).put("taken", item.taken),
+                                    .put("modified", item.modified).put("taken", item.taken).put("name", name.orEmpty()),
                             )
                             onProgress(index + 1, items.size)
                         }
@@ -98,11 +103,24 @@ object BackupEdit {
                     for (n in 0 until items.length()) {
                         val item = items.getJSONObject(n)
                         item.put("entry", moved(item.getString("entry")))
+                        written[item.getString("entry")]?.let { item.put("name", it) }
                     }
                 }
             }
             BackupSync.write(context, all)
         }
+    }
+
+    private fun recordedName(record: JSONObject, entry: String): String? {
+        val folders = record.getJSONArray("folders")
+        for (f in 0 until folders.length()) {
+            val items = folders.getJSONObject(f).getJSONArray("items")
+            for (n in 0 until items.length()) {
+                val item = items.getJSONObject(n)
+                if (item.getString("entry") == entry) return File(item.getString("path")).name
+            }
+        }
+        return null
     }
 
     fun folderNames(context: Context, file: File): List<String> {

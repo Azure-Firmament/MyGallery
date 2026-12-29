@@ -335,7 +335,17 @@ object BackupSync {
         val excluded = if (recover) plan.excluded else plan.excluded + recoverable.map {
             SyncEntry(it.folder, it.entry, null, it.path, it.size, it.modified, it.taken, true)
         }
-        val changed = old == null || plan.added > 0 || plan.replaced > 0 || plan.removed > 0 || plan.lost.isNotEmpty()
+        // the original names the file holds now; back-ups made before names were kept have none
+        val held = HashMap<String, String>()
+        plan.record.getJSONArray("folders").objects().forEach { folder ->
+            folder.getJSONArray("items").objects().forEach { item ->
+                val name = item.optString("name")
+                if (name.isNotEmpty()) held[item.getString("entry")] = name
+            }
+        }
+        // a missing or outdated name is a reason to rewrite too
+        val changed = old == null || plan.added > 0 || plan.replaced > 0 || plan.removed > 0 || plan.lost.isNotEmpty() ||
+            entries.any { held[it.entry] != File(it.path).name }
         val names = plan.record.getJSONArray("folders").objects().map { it.getString("name") }
         if (changed) {
             val password = password(context, plan.file)
@@ -368,7 +378,7 @@ object BackupSync {
                             }
                         }
                         zip.closeEntry()
-                        manifest.put(JSONObject().put("entry", item.entry).put("folder", names[item.folder]).put("modified", item.modified).put("taken", item.taken))
+                        manifest.put(JSONObject().put("entry", item.entry).put("folder", names[item.folder]).put("name", File(item.path).name).put("modified", item.modified).put("taken", item.taken))
                         onProgress(index + 1, entries.size)
                     }
                     val json = JSONObject().put("format", 1).put("folders", JSONArray(names)).put("items", manifest).toString().toByteArray()
@@ -378,6 +388,7 @@ object BackupSync {
                 }
                 checkCancelled()
                 if (!partial.renameTo(plan.file)) throw IOException("Could not save the back-up file")
+                entries.forEach { held[it.entry] = File(it.path).name }
             } finally {
                 source?.close()
                 partial.delete()
@@ -397,7 +408,7 @@ object BackupSync {
             written.filter { it.folder == index }.forEach {
                 items.put(
                     JSONObject().put("path", it.path).put("entry", it.entry).put("size", it.size).put("modified", it.modified)
-                        .put("taken", it.taken).put("excluded", it.excluded).put("orphan", it.orphan).put("dismissed", it.dismissed),
+                        .put("taken", it.taken).put("excluded", it.excluded).put("orphan", it.orphan).put("dismissed", it.dismissed).put("name", held[it.entry].orEmpty()),
                 )
             }
             folder.put("items", items)

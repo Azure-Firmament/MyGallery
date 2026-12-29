@@ -193,9 +193,9 @@ internal fun MosaicScreen(
         }
         Box(at(944, 1696, 64, 64).pointerInput(Unit) {
             detectTapGestures(onPress = { comparing = true; tryAwaitRelease(); comparing = false })
-        }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Compare, "Hold to see original", tint = Color.White, modifier = Modifier.size(px(52))) }
+        }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Compare, "Hold to See Original", tint = Color.White, modifier = Modifier.size(px(52))) }
 
-        Box(at(72, 1834, 190, 60), contentAlignment = Alignment.CenterStart) { Text("Font weight", color = Color(0xFF737373), fontSize = sp(33), maxLines = 1) }
+        Box(at(72, 1834, 190, 60), contentAlignment = Alignment.CenterStart) { Text("Font Weight", color = Color(0xFF737373), fontSize = sp(33), maxLines = 1) }
         Canvas(at(258, 1834, 786, 70).pointerInput(unit) {
             awaitEachGesture {
                 var change = awaitFirstDown()

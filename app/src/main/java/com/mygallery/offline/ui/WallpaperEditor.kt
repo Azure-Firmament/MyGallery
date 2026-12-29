@@ -211,7 +211,7 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
     val screen = remember { screenSize(context) }
     val tall = screen.x.toFloat() / screen.y
     var media by remember { mutableStateOf<Media?>(null) }
-    // live media only: "Still frame" chosen in the bar, then the frame once taken
+    // live media only: "Still Frame" chosen in the bar, then the frame once taken
     var stillMode by remember { mutableStateOf(false) }
     var frame by remember { mutableStateOf<Media?>(null) }
     var crop by remember { mutableStateOf(Rect(0f, 0f, 1f, 1f)) }
@@ -294,7 +294,7 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
             }
             Text("Crop", color = Color(0xFFDDDDDD), fontSize = 19.sp, fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
             Box(Modifier.align(Alignment.CenterEnd).padding(end = 11.dp).size(48.dp).clickable(enabled = current != null && !busy) { setNow() }, Alignment.Center) {
-                Icon(Icons.Filled.Check, "Set wallpaper", tint = Color(0xFFD0D0D0), modifier = Modifier.size(30.dp))
+                Icon(Icons.Filled.Check, "Set Wallpaper", tint = Color(0xFFD0D0D0), modifier = Modifier.size(30.dp))
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 22.dp, vertical = 28.dp)) {
@@ -308,7 +308,7 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
                     Box(Modifier.size(with(density) { widthPx.toDp() }, with(density) { heightPx.toDp() })) {
                         val moving = current.animated
                         LaunchedEffect(moving, stillMode) {
-                            // stopping holds the frame that "Still frame" will use
+                            // stopping holds the frame that "Still Frame" will use
                             val animation = moving as? android.graphics.drawable.Animatable
                             if (stillMode) animation?.stop() else animation?.start()
                         }
@@ -368,17 +368,17 @@ private fun WallpaperEditor(file: File, onClose: () -> Unit) {
         if (live) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
             Row(Modifier.fillMaxWidth().height(65.dp)) {
-                TargetTab(Icons.Filled.PlayArrow, "Live wallpaper", !stillMode) { stillMode = false }
-                TargetTab(Icons.Filled.Image, "Still frame", stillMode) { stillMode = true }
+                TargetTab(Icons.Filled.PlayArrow, "Live Wallpaper", !stillMode) { stillMode = false }
+                TargetTab(Icons.Filled.Image, "Still Frame", stillMode) { stillMode = true }
             }
         }
         if (current != null && !live) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
             Row(Modifier.fillMaxWidth().height(65.dp)) {
-                TargetTab(Icons.Filled.Image, "Home screen wallpaper", target == WallpaperManager.FLAG_SYSTEM) { target = WallpaperManager.FLAG_SYSTEM }
-                TargetTab(Icons.Filled.Lock, "Lock screen wallpaper", target == WallpaperManager.FLAG_LOCK) { target = WallpaperManager.FLAG_LOCK }
+                TargetTab(Icons.Filled.Image, "Home Screen Wallpaper", target == WallpaperManager.FLAG_SYSTEM) { target = WallpaperManager.FLAG_SYSTEM }
+                TargetTab(Icons.Filled.Lock, "Lock Screen Wallpaper", target == WallpaperManager.FLAG_LOCK) { target = WallpaperManager.FLAG_LOCK }
                 val both = WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
-                TargetTab(Icons.AutoMirrored.Filled.ExitToApp, "Set as both", target == both) { target = both }
+                TargetTab(Icons.AutoMirrored.Filled.ExitToApp, "Set as Both", target == both) { target = both }
             }
         }
     }

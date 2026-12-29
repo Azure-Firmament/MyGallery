@@ -63,7 +63,7 @@ fun CleanupScreen(
     accent: Color,
     onView: (List<PhotoItem>, PhotoItem) -> Unit,
     onDelete: (List<PhotoItem>) -> Unit,
-    onRemoveFromBackup: (Set<String>) -> Unit,
+    onRemoveFromBackup: (Set<String>, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     LaunchedEffect(photos.isEmpty()) { CleanupStore.scan(context, photos) }
@@ -92,7 +92,7 @@ fun CleanupScreen(
             SummaryCard("Duplicates", duplicates, CleanupStore.status, card, textColor, muted, accent) {
                 openSets(CleanupKind.DUPLICATES, duplicates)
             }
-            SummaryCard("Similar images", similar, CleanupStore.similarStatus, card, textColor, muted, accent) {
+            SummaryCard("Similar Images", similar, CleanupStore.similarStatus, card, textColor, muted, accent) {
                 openSets(CleanupKind.SIMILAR, similar)
             }
         }
@@ -185,9 +185,9 @@ fun CleanupScreen(
             text = { Text("Some of these are in a back-up. Originals go to the Bin for 30 days.$warning") },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = { confirm = false; onDelete(chosen) }) { Text("Delete original") }
-                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths); CleanupStore.selected.clear() }) { Text("Remove from back-up") }
-                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths); onDelete(chosen) }) { Text("Both") }
+                    TextButton(onClick = { confirm = false; onDelete(chosen) }) { Text("Delete Original") }
+                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths) { CleanupStore.selected.clear() } }) { Text("Remove from Back-Up") }
+                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths) { onDelete(chosen) } }) { Text("Both") }
                     TextButton(onClick = { confirm = false }) { Text("Cancel") }
                 }
             },
@@ -241,7 +241,7 @@ private fun SummaryCard(
             status.isNotEmpty() -> status
             sets == null -> "Waiting to scan"
             sets.isEmpty() -> "None found"
-            else -> "Clean up now (${sizeText(items.sumOf { it.sizeBytes })})"
+            else -> "Clean Up Now (${sizeText(items.sumOf { it.sizeBytes })})"
         }
         Text(
             line, color = if (found && status.isEmpty()) accent else muted,

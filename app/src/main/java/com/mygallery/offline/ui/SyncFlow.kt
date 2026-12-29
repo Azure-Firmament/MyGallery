@@ -22,7 +22,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** "Sync back-up now" for the back-ups in [targets]; empty means idle. */
+/** "Sync Back-Up Now" for the back-ups in [targets]; empty means idle. */
 @Composable
 fun SyncFlow(
     targets: List<LinkedBackup>,
@@ -92,7 +92,7 @@ fun SyncFlow(
     val backup = chosen
     if (backup == null && targets.isNotEmpty()) AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Which back-up?") },
+        title = { Text("Which Back-Up?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 targets.forEach { Text(it.file.name, Modifier.fillMaxWidth().clickable { chosen = it }.padding(vertical = 12.dp)) }
@@ -102,7 +102,7 @@ fun SyncFlow(
     )
     if (backup != null && missing && !locating) AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Back-up file not found") },
+        title = { Text("Back-Up File Not Found") },
         text = { Text("${backup.file.name} has been moved or deleted. Recreating writes a new file from the originals still on this phone; copies of deleted originals are lost.") },
         confirmButton = {
             Row {
@@ -114,7 +114,7 @@ fun SyncFlow(
     )
     SlideUp(visible = locating) {
         FolderPicker(
-            "Locate back-up", "", 0, colors, onBack = { locating = false }, onClose = onClose, showHidden = showHidden,
+            "Locate Back-Up", "", 0, colors, onBack = { locating = false }, onClose = onClose, showHidden = showHidden,
             pickFile = { found ->
                 val old = chosen
                 if (old != null) step {
@@ -138,7 +138,7 @@ fun SyncFlow(
     }
     if (ready != null && ready.lost.isNotEmpty() && recoverLost == null) AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Missing from back-up") },
+        title = { Text("Missing from Back-Up") },
         text = {
             val count = ready.lost.size
             val beyond = ready.lost.count { it.source == null }
@@ -153,7 +153,7 @@ fun SyncFlow(
             Row {
                 if (ready.lost.any { it.source != null }) {
                     TextButton(onClick = { answerLost(true) }) { Text("Recover") }
-                    TextButton(onClick = { answerLost(false) }) { Text("Leave out") }
+                    TextButton(onClick = { answerLost(false) }) { Text("Leave Out") }
                 } else {
                     TextButton(onClick = { answerLost(false) }) { Text("OK") }
                 }
@@ -163,7 +163,7 @@ fun SyncFlow(
     )
     else if (ready != null && ready.deleted.isNotEmpty()) AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Recover deleted originals?") },
+        title = { Text("Recover Deleted Originals?") },
         text = {
             val count = ready.deleted.size
             Text("$count ${if (count == 1) "original has" else "originals have"} been deleted. The back-up still has ${if (count == 1) "it" else "them"}.")
@@ -171,7 +171,7 @@ fun SyncFlow(
         confirmButton = {
             Row {
                 TextButton(onClick = { answerDeleted(true) }) { Text("Recover") }
-                TextButton(onClick = { answerDeleted(false) }) { Text("Don't recover") }
+                TextButton(onClick = { answerDeleted(false) }) { Text("Don't Recover") }
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },

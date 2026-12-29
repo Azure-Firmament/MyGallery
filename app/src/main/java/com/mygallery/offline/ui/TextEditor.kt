@@ -66,7 +66,7 @@ private fun textPaint(l: Label, w: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
 private fun layOut(l: Label, w: Float, placeholder: Boolean): Triple<List<Glyph>, Float, Float> {
     val p = textPaint(l, w)
     val size = p.textSize
-    val lines = (if (l.text.isEmpty() && placeholder) "Tap to enter" else l.text).split("\n")
+    val lines = (if (l.text.isEmpty() && placeholder) "Tap to Enter" else l.text).split("\n")
     val gap = size * (1.2f + l.line / 100f)
     val step = size * (1.05f + l.letter / 100f)
     val glyphs = mutableListOf<Glyph>()
@@ -329,7 +329,7 @@ internal fun TextScreen(
 
         Box(at(944, 1561, 64, 64).pointerInput(Unit) {
             detectTapGestures(onPress = { comparing = true; tryAwaitRelease(); comparing = false })
-        }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Compare, "Hold to see original", tint = Color.White, modifier = Modifier.size(px(52))) }
+        }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Compare, "Hold to See Original", tint = Color.White, modifier = Modifier.size(px(52))) }
 
         // Text entry screen: opened by tapping a box.
         var editTab by remember { mutableIntStateOf(0) }
@@ -383,7 +383,7 @@ internal fun TextScreen(
             }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ArrowBackIosNew, "Back", tint = Color.White, modifier = Modifier.size(px(48))) }
             Box(at(72, 1266, 772, 96).background(Color(0xFF262626), RoundedCornerShape(px(24)))) {
                 Box(Modifier.align(Alignment.CenterStart).padding(start = px(26), end = px(100))) {
-                    if (label.text.isEmpty()) Text("Tap to enter", color = Color(0xFFE6E6E6), fontSize = sp(40))
+                    if (label.text.isEmpty()) Text("Tap to Enter", color = Color(0xFFE6E6E6), fontSize = sp(40))
                     BasicTextField(
                         value = label.text, onValueChange = { typed -> update { it.copy(text = typed) } }, maxLines = 2,
                         textStyle = TextStyle(color = Color.White, fontSize = sp(40)), cursorBrush = SolidColor(accent),
@@ -459,7 +459,7 @@ internal fun TextScreen(
             Row(at(78, 1800, 1002, 70).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(px(37)), verticalAlignment = Alignment.CenterVertically) {
                 val round = Modifier.size(px(58)).clip(CircleShape)
                 Box(round.background(if (picking) accent else Color.White).clickable { picking = !picking }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Colorize, "Pick from photo", tint = Color.Black, modifier = Modifier.size(px(38)))
+                    Icon(Icons.Outlined.Colorize, "Pick from Photo", tint = Color.Black, modifier = Modifier.size(px(38)))
                 }
                 Box(round.background(Brush.sweepGradient(listOf(Color(0xFF9EE6B0), Color(0xFFA9B8F0), Color(0xFFE88CC0), Color(0xFFF2C070), Color(0xFFE6F080), Color(0xFF9EE6B0)))).clickable { wheel = true })
                 Box(Modifier.size(px(3), px(34)).background(Color(0xFF737373)))
@@ -512,7 +512,7 @@ internal fun TextScreen(
                 }
             }
             Box(at(449, 1818, 3, 55).background(Color(0xFF737373)))
-            for ((name, y, value) in listOf(Triple("Letter spacing", 1949, l.letter), Triple("Line spacing", 2097, l.line))) {
+            for ((name, y, value) in listOf(Triple("Letter Spacing", 1949, l.letter), Triple("Line Spacing", 2097, l.line))) {
                 val letters = y == 1949
                 Box(at(72, y, 500, 60), contentAlignment = Alignment.CenterStart) { Text(name, color = Color(0xFF737373), fontSize = sp(36)) }
                 Box(at(908, y, 100, 60), contentAlignment = Alignment.CenterEnd) { Text("$value", color = Color(0xFF737373), fontSize = sp(36)) }

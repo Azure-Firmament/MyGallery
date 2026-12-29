@@ -33,7 +33,8 @@ class BackupItem(val path: String, val takenMillis: Long)
 /** One folder inside the archive, the album it mirrors and that album's items. */
 class BackupFolder(val name: String, val albumId: String, val albumFolders: List<String>, val items: List<BackupItem>)
 
-class BackupEntry(val entry: String, val folder: String, val modified: Long, val taken: Long)
+/** [name] is the original file name; null in back-ups made before names were kept. */
+class BackupEntry(val entry: String, val folder: String, val modified: Long, val taken: Long, val name: String? = null)
 
 /** What an opened archive holds. */
 class BackupContents(val folders: List<String>, val items: List<BackupEntry>)
@@ -42,7 +43,8 @@ class RestoreResult(val takenDates: Map<String, Long>, val count: Int)
 
 /**
  * Writes an AES-256, uncompressed zip (.mzs) and remembers which original went into which entry.
- * manifest.json: {"format":1,"folders":[names],"items":[{"entry","folder","modified","taken"}]}
+ * manifest.json: {"format":1,"folders":[names],"items":[{"entry","folder","name","modified","taken"}]}
+ * The manifest is encrypted like the items, so original names need the password.
  */
 object BackupArchive {
     const val EXTENSION = ".mzs"
@@ -107,8 +109,8 @@ object BackupArchive {
                             }
                         }
                         zip.closeEntry()
-                        manifest.put(JSONObject().put("entry", entry).put("folder", folder.name.trim()).put("modified", modified).put("taken", item.takenMillis))
-                        entries.put(JSONObject().put("path", item.path).put("entry", entry).put("size", size).put("modified", modified).put("taken", item.takenMillis))
+                        manifest.put(JSONObject().put("entry", entry).put("folder", folder.name.trim()).put("name", source.name).put("modified", modified).put("taken", item.takenMillis))
+                        entries.put(JSONObject().put("path", item.path).put("entry", entry).put("name", source.name).put("size", size).put("modified", modified).put("taken", item.takenMillis))
                         onProgress(++done, total)
                     }
                     records.put(
@@ -142,7 +144,7 @@ object BackupArchive {
             val array = json.getJSONArray("items")
             val items = List(array.length()) {
                 val item = array.getJSONObject(it)
-                BackupEntry(item.getString("entry"), item.getString("folder"), item.getLong("modified"), item.getLong("taken"))
+                BackupEntry(item.getString("entry"), item.getString("folder"), item.getLong("modified"), item.getLong("taken"), item.optString("name").ifEmpty { null })
             }
             // never let a doctored archive write outside the chosen folder
             val safe = folders.all { nameProblem(it) == null } && items.all { item ->
@@ -182,7 +184,7 @@ object BackupArchive {
                 val buffer = ByteArray(1 shl 16)
                 items.forEachIndexed { index, item ->
                     checkCancelled()
-                    val output = File(targets.getValue(item.folder), item.entry.substringAfterLast('/'))
+                    val output = freeFile(targets.getValue(item.folder), originalName(item))
                     zip.getInputStream(headers[index]).use { input ->
                         output.outputStream().use { out ->
                             while (true) {
@@ -211,7 +213,7 @@ object BackupArchive {
             val entries = JSONArray()
             restored.filter { it.first.folder == folder }.forEach { (item, output) ->
                 entries.put(
-                    JSONObject().put("path", output.absolutePath).put("entry", item.entry).put("size", output.length())
+                    JSONObject().put("path", output.absolutePath).put("entry", item.entry).put("name", output.name).put("size", output.length())
                         .put("modified", output.lastModified()).put("taken", item.taken),
                 )
             }
@@ -223,6 +225,23 @@ object BackupArchive {
         remember(context, file, password, records)
         MediaScannerConnection.scanFile(context, restored.map { it.second.absolutePath }.toTypedArray(), null, null)
         return RestoreResult(dates, restored.size)
+    }
+
+    /** The stored original name made safe for a file, or the random one when there is none. */
+    private fun originalName(item: BackupEntry): String {
+        val clean = item.name.orEmpty().map { if (it in "/\\:*?\"<>|" || it.code < 32) '_' else it }.joinToString("")
+        return if (clean.isBlank() || clean == "." || clean == "..") item.entry.substringAfterLast('/') else clean
+    }
+
+    /** [name] in [directory], numbered " (1)" and so on when it is already taken. */
+    private fun freeFile(directory: File, name: String): File {
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val extension = if (dot > 0) name.substring(dot) else ""
+        var target = File(directory, name)
+        var copy = 1
+        while (target.exists()) target = File(directory, "$stem (${copy++})$extension")
+        return target
     }
 
     /** True when a JPEG already carries this taken date, so it needn't be rewritten. */

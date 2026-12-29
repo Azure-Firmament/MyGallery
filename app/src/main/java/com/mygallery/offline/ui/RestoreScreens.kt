@@ -141,14 +141,14 @@ fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, on
                     )
                     Row(Modifier.fillMaxWidth().clickable { show = !show }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = show, onCheckedChange = { show = it }, colors = CheckboxDefaults.colors(checkedColor = colors.accent))
-                        Text("Show password", color = colors.text, fontSize = 15.sp)
+                        Text("Show Password", color = colors.text, fontSize = 15.sp)
                     }
                 } else {
                     Text("${contents.items.size} ${if (contents.items.size == 1) "item" else "items"}", color = colors.muted, fontSize = 15.sp)
                     draft.names.forEachIndexed { index, name ->
                         OutlinedTextField(
                             value = name, onValueChange = { draft.names[index] = it; error = null }, singleLine = true,
-                            label = { Text(if (draft.names.size == 1) "Album name" else "Album ${index + 1} name") },
+                            label = { Text(if (draft.names.size == 1) "Album Name" else "Album ${index + 1} Name") },
                             colors = fieldColors, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         )
                     }
@@ -179,7 +179,7 @@ fun RestoreFlow(open: Boolean, colors: BackupColors, toast: (String) -> Unit, on
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
-            ) { Text(if (contents == null) "Open" else if (preset != null) "Add" else "Choose folder", fontSize = 16.sp) }
+            ) { Text(if (contents == null) "Open" else if (preset != null) "Add" else "Choose Folder", fontSize = 16.sp) }
         }
     }
 

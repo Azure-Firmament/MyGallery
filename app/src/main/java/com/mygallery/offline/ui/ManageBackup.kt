@@ -65,7 +65,7 @@ fun ManageBackup(
         }
     } else if (backup == null) AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Which back-up?") },
+        title = { Text("Which Back-Up?") },
         text = { Column { targets.forEach { Text(it.file.name, Modifier.fillMaxWidth().clickable { chosen = it }.padding(vertical = 12.dp)) } } },
         confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     ) else if (!stopping) AlertDialog(
@@ -74,14 +74,14 @@ fun ManageBackup(
         text = {
             Column {
                 listOf<Pair<String, () -> Unit>>(
-                    "Edit back-up" to {
+                    "Edit Back-Up" to {
                         runCatching { BackupDraft(backup.file.nameWithoutExtension, BackupEdit.folderNames(context, backup.file), true) }
                             .onSuccess { draft = it }.onFailure { toast(it.message ?: "Couldn't open this back-up"); onClose() }
                         Unit
                     },
-                    "Stop back-up" to { stopping = true },
-                    "New back-up" to onNew,
-                    "Find back-up" to { showInFiles(context, backup.file, toast); onClose() },
+                    "Stop Back-Up" to { stopping = true },
+                    "New Back-Up" to onNew,
+                    "Find Back-Up" to { showInFiles(context, backup.file, toast); onClose() },
                 ).forEach { (label, action) -> Text(label, Modifier.fillMaxWidth().clickable(onClick = action).padding(vertical = 14.dp)) }
             }
         },
@@ -95,12 +95,12 @@ fun ManageBackup(
         }
         AlertDialog(
             onDismissRequest = onClose,
-            title = { Text("Stop back-up?") },
+            title = { Text("Stop Back-Up?") },
             text = { Text("${backup.file.name} stays where it is, but will no longer be synced.") },
             confirmButton = {
                 Row {
-                    if (several) TextButton(onClick = { stop(albumDirs) }) { Text("This album") }
-                    TextButton(onClick = { stop(null) }) { Text(if (several) "Whole back-up" else "Stop") }
+                    if (several) TextButton(onClick = { stop(albumDirs) }) { Text("This Album") }
+                    TextButton(onClick = { stop(null) }) { Text(if (several) "Whole Back-Up" else "Stop") }
                 }
             },
             dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },

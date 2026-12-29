@@ -40,6 +40,7 @@ fun ManageBackup(
     var stopping by remember(targets) { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    val unlock = rememberScreenLock("Edit Back-Up")
     if (targets.isEmpty()) return
     val backup = chosen
     val editing = draft
@@ -75,9 +76,10 @@ fun ManageBackup(
             Column {
                 listOf<Pair<String, () -> Unit>>(
                     "Edit Back-Up" to {
-                        runCatching { BackupDraft(backup.file.nameWithoutExtension, BackupEdit.folderNames(context, backup.file), true) }
-                            .onSuccess { draft = it }.onFailure { toast(it.message ?: "Couldn't open this back-up"); onClose() }
-                        Unit
+                        unlock {
+                            runCatching { BackupDraft(backup.file.nameWithoutExtension, BackupEdit.folderNames(context, backup.file), true) }
+                                .onSuccess { draft = it }.onFailure { toast(it.message ?: "Couldn't open this back-up"); onClose() }
+                        }
                     },
                     "Stop Back-Up" to { stopping = true },
                     "New Back-Up" to onNew,

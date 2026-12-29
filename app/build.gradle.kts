@@ -12,8 +12,8 @@ android {
         applicationId = "com.mygallery.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 412700
-        versionName = "1.0.41.27"
+        versionCode = 412800
+        versionName = "1.0.41.28"
         // the text model is large; the phone is 64-bit ARM
         ndk { abiFilters += "arm64-v8a" }
     }

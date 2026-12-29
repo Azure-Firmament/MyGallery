@@ -897,16 +897,6 @@ private fun GalleryApp() {
         sheet = null
         if (excluded) backupRemoval = paths to then else applyBackupChange(paths, false)
     }
-    backupRemoval?.let { (paths, then) ->
-        val count = paths.size
-        AlertDialog(
-            onDismissRequest = { backupRemoval = null },
-            title = { Text("Remove $count Item${if (count == 1) "" else "s"} from Back-Up?") },
-            text = { Text("The cop${if (count == 1) "y" else "ies"} in the back-up file will be deleted.") },
-            confirmButton = { TextButton(onClick = { backupRemoval = null; applyBackupChange(paths, true); then() }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { backupRemoval = null }) { Text("Cancel") } },
-        )
-    }
     fun doRefresh() { refreshTick++ }
     fun commitPhotoMutation(items: List<PhotoItem>, fromBin: Boolean) {
         val ids = items.map { it.id }.toSet()
@@ -1730,6 +1720,16 @@ private fun GalleryApp() {
             ) { transferJob?.cancel() }
         }
         backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
+        backupRemoval?.let { (paths, then) ->
+            val count = paths.size
+            AlertDialog(
+                onDismissRequest = { backupRemoval = null },
+                title = { Text("Remove $count Item${if (count == 1) "" else "s"} from Back-Up?") },
+                text = { Text("The cop${if (count == 1) "y" else "ies"} in the back-up file will be deleted.", color = muted) },
+                confirmButton = { TextButton(onClick = { backupRemoval = null; applyBackupChange(paths, true); then() }) { Text("Remove") } },
+                dismissButton = { TextButton(onClick = { backupRemoval = null }) { Text("Cancel") } },
+            )
+        }
         confirmForever?.let { (count, proceed) ->
             AlertDialog(
                 onDismissRequest = { confirmForever = null },

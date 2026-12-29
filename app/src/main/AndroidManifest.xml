@@ -11,6 +11,7 @@
 
     <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
 
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.SET_WALLPAPER_HINTS" />
 

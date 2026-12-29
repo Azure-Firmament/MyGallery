@@ -12,8 +12,10 @@ android {
         applicationId = "com.mygallery.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4102
-        versionName = "1.0.41.02"
+        versionCode = 412800
+        versionName = "1.0.41.28"
+        // the text model is large; the phone is 64-bit ARM
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -59,5 +61,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
+    // bundled model: nothing is downloaded
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

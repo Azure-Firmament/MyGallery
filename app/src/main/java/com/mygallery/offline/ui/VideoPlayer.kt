@@ -286,7 +286,7 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                             Toast.makeText(context, "Couldn't save the frame", Toast.LENGTH_SHORT).show()
                         }
                     }
-                }) { Icon(Icons.Outlined.PhotoCamera, "Capture frame", tint = Color.White) }
+                }) { Icon(Icons.Outlined.PhotoCamera, "Capture Frame", tint = Color.White) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Text("${clock(position)} / ${clock(duration)}", color = Color.White, fontSize = 14.sp)
@@ -308,7 +308,7 @@ fun VideoPlayerScreen(path: String, takenMillis: Long, startMs: Int, onClose: ()
                         runCatching { mediaPlayer?.isLooping = loop }
                         // switched on after the video already ended: start it again
                         if (loop && !playing && duration > 0 && position >= duration) { position = 0; video?.seekTo(0); playing = true }
-                    }) { Icon(Icons.Outlined.Repeat, if (loop) "Loop on" else "Loop off", tint = if (loop) MaterialTheme.colorScheme.primary else Color.White) }
+                    }) { Icon(Icons.Outlined.Repeat, if (loop) "Loop On" else "Loop Off", tint = if (loop) MaterialTheme.colorScheme.primary else Color.White) }
                     IconButton(onClick = {
                         val landscape = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
                         activity?.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

@@ -62,8 +62,12 @@ data class GalleryPrefs(
     val manualMoreOrder: List<String> = emptyList(),
     val albumShowInPhotos: Map<String, Boolean> = mapOf(GalleryAlbumIds.CAMERA to true),
     val manuallyAddedOtherAlbumNames: List<String> = emptyList(),
+    /** Folders taken out of Other Albums by hand, even though they sit outside DCIM and Pictures. */
+    val removedOtherAlbumPaths: List<String> = emptyList(),
     val dynamicColors: Boolean = false,
     val useMetaDate: Boolean = true,
+    /** Only the back-up folder pickers list them; the library never does. */
+    val showHiddenFolders: Boolean = false,
 ) {
     /** Returns the effective setting, including the Camera-only default for previously unseen IDs. */
     fun isAlbumShownInPhotos(albumId: String): Boolean =
@@ -146,6 +150,8 @@ class GalleryPreferencesRepository(context: Context) {
 
     suspend fun setUseMetaDate(enabled: Boolean) = update { it.copy(useMetaDate = enabled) }
 
+    suspend fun setShowHiddenFolders(enabled: Boolean) = update { it.copy(showHiddenFolders = enabled) }
+
     /** Accepts the theme names `dark`, `light`, or `system`; unrecognized values use system. */
     suspend fun setTheme(theme: String) =
         setTheme(GalleryTheme.fromStoredValue(theme))
@@ -181,6 +187,20 @@ class GalleryPreferencesRepository(context: Context) {
     suspend fun setManuallyAddedOtherAlbumNames(names: List<String>) =
         update { it.copy(manuallyAddedOtherAlbumNames = names.toList()) }
 
+    suspend fun moveToOtherAlbums(names: List<String>, folders: Set<String>) = update {
+        it.copy(
+            manuallyAddedOtherAlbumNames = it.manuallyAddedOtherAlbumNames + names,
+            removedOtherAlbumPaths = it.removedOtherAlbumPaths.filterNot { path -> path in folders },
+        )
+    }
+
+    suspend fun removeFromOtherAlbums(names: Set<String>, folders: List<String>) = update {
+        it.copy(
+            manuallyAddedOtherAlbumNames = it.manuallyAddedOtherAlbumNames.filterNot { name -> name in names },
+            removedOtherAlbumPaths = (it.removedOtherAlbumPaths + folders).distinct(),
+        )
+    }
+
     suspend fun addAlbumToOtherAlbums(name: String) = update {
         it.copy(manuallyAddedOtherAlbumNames = it.manuallyAddedOtherAlbumNames + name)
     }
@@ -200,8 +220,10 @@ private object GalleryPreferenceKeys {
     val manualMoreOrder = stringPreferencesKey("manual_more_order_json")
     val albumShowInPhotos = stringPreferencesKey("album_show_in_photos_json")
     val manuallyAddedOtherAlbumNames = stringPreferencesKey("other_album_names_json")
+    val removedOtherAlbumPaths = stringPreferencesKey("removed_other_album_paths_json")
     val dynamicColors = booleanPreferencesKey("dynamic_colors")
     val useMetaDate = booleanPreferencesKey("use_meta_date")
+    val showHiddenFolders = booleanPreferencesKey("show_hidden_folders")
 }
 
 private fun Preferences.toGalleryPrefs(): GalleryPrefs {
@@ -225,8 +247,12 @@ private fun Preferences.toGalleryPrefs(): GalleryPrefs {
         manuallyAddedOtherAlbumNames = this[GalleryPreferenceKeys.manuallyAddedOtherAlbumNames]
             ?.let(::decodeStringList)
             ?: emptyList(),
+        removedOtherAlbumPaths = this[GalleryPreferenceKeys.removedOtherAlbumPaths]
+            ?.let(::decodeStringList)
+            ?: emptyList(),
         dynamicColors = this[GalleryPreferenceKeys.dynamicColors] ?: false,
         useMetaDate = this[GalleryPreferenceKeys.useMetaDate] ?: true,
+        showHiddenFolders = this[GalleryPreferenceKeys.showHiddenFolders] ?: false,
     ).normalized()
 }
 
@@ -239,8 +265,10 @@ private fun MutablePreferences.write(prefs: GalleryPrefs) {
     this[GalleryPreferenceKeys.albumShowInPhotos] = encodeBooleanMap(prefs.albumShowInPhotos)
     this[GalleryPreferenceKeys.manuallyAddedOtherAlbumNames] =
         encodeStringList(prefs.manuallyAddedOtherAlbumNames)
+    this[GalleryPreferenceKeys.removedOtherAlbumPaths] = encodeStringList(prefs.removedOtherAlbumPaths)
     this[GalleryPreferenceKeys.dynamicColors] = prefs.dynamicColors
     this[GalleryPreferenceKeys.useMetaDate] = prefs.useMetaDate
+    this[GalleryPreferenceKeys.showHiddenFolders] = prefs.showHiddenFolders
 }
 
 private fun encodeStringList(values: List<String>): String =

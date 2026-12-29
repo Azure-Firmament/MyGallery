@@ -459,6 +459,11 @@ private fun GalleryApp() {
     var viewerOriginId by remember { mutableStateOf<String?>(kept?.originId) }
     var viewerOriginTop by remember { mutableFloatStateOf(Float.NaN) }
     var viewerCurrentId by remember { mutableStateOf<String?>(null) }
+    var revealScreen by remember { mutableStateOf(albumOpen to albumPath) }
+    if (revealScreen != (albumOpen to albumPath)) {
+        revealScreen = albumOpen to albumPath
+        reveal = null
+    }
     // All Photos: two swipeable pages, each with its own scroll position and tile positions
     var allVisit by remember { mutableIntStateOf(0) }
     val allPagerState = remember(allVisit) { androidx.compose.foundation.pager.PagerState(currentPage = if (allRecent) 1 else 0) { 2 } }
@@ -1190,6 +1195,7 @@ private fun GalleryApp() {
                             photos = photos.filterNot { it.id in hiddenPhotoIds },
                             topSpacer = statusInset + 64.dp, bg = bg, textColor = textColor, muted = muted, accent = accent,
                             onView = { results, item -> viewerItems = results; viewerIndex = results.indexOfFirst { it.id == item.id }.coerceAtLeast(0); viewerInfo = false },
+                            onRemoveFromBackup = { paths -> changeBackup(paths, true) },
                             onDelete = { items ->
                                 scope.launch {
                                     try {
@@ -3714,12 +3720,15 @@ private fun ViewerScreen(
                     var travelled = 0f
                     detectVerticalDragGestures(
                         onDragStart = { travelled = 0f },
-                        onVerticalDrag = { change, amount -> change.consume(); travelled += amount; dismissY = (dismissY + amount).coerceAtLeast(0f) },
+                        onVerticalDrag = { change, amount -> change.consume(); travelled += amount; dismissY = (dismissY + amount).coerceAtLeast(if (item.isVideo || item.isTrashed) 0f else -130.dp.toPx()) },
                         onDragEnd = {
                             // swipe up on a photo or GIF opens the share sheet
-                            if (travelled < -90.dp.toPx() && dismissY == 0f && !item.isVideo && !item.isTrashed) onShare()
+                            val share = travelled < -90.dp.toPx() && dismissY < 0f && !item.isVideo && !item.isTrashed
                             if (dismissY > 110.dp.toPx()) onBack()
-                            else gestureScope.launch { androidx.compose.animation.core.animate(dismissY, 0f, animationSpec = tween(180)) { v, _ -> dismissY = v } }
+                            else gestureScope.launch {
+                                androidx.compose.animation.core.animate(dismissY, 0f, animationSpec = tween(180)) { v, _ -> dismissY = v }
+                                if (share) onShare()
+                            }
                         },
                         onDragCancel = { gestureScope.launch { androidx.compose.animation.core.animate(dismissY, 0f, animationSpec = tween(180)) { v, _ -> dismissY = v } } },
                     )

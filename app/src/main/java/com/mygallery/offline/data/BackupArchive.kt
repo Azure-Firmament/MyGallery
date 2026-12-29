@@ -50,11 +50,11 @@ object BackupArchive {
     internal const val KEY_ALIAS = "mygallery_backup"
 
     /** Null when the name can be used for a file or a folder. */
-    fun nameProblem(name: String): String? {
+    fun nameProblem(name: String, allowDot: Boolean = false): String? {
         val value = name.trim()
         return when {
             value.isEmpty() -> "Enter a name"
-            value.startsWith(".") -> "A name can't start with a dot"
+            !allowDot && value.startsWith(".") -> "A name can't start with a dot"
             value.any { it in "/\\:*?\"<>|" || it.code < 32 } -> "A name can't contain / \\ : * ? \" < > |"
             value.equals(MANIFEST, true) -> "That name is reserved"
             value.toByteArray().size > 200 -> "That name is too long"

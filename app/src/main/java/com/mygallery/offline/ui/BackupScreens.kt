@@ -67,7 +67,7 @@ class BackupDraft(initialFile: String, albumNames: List<String>, val editing: Bo
     var picking by mutableStateOf(false)
 
     fun problem(): String? {
-        BackupArchive.nameProblem(fileName)?.let { return "File name: $it" }
+        BackupArchive.nameProblem(fileName, allowDot = true)?.let { return "File name: $it" }
         folderNames.forEach { name -> BackupArchive.nameProblem(name)?.let { return "Folder name: $it" } }
         if (folderNames.map { it.trim().lowercase(Locale.ROOT) }.toSet().size != folderNames.size) return "Folder names must be different"
         if (password.isEmpty() && !editing) return "Enter a password"
@@ -233,7 +233,7 @@ fun FolderPicker(
             subfolders(dir, showHidden)?.let { found ->
                 val folders = found.sortedBy { it.name.lowercase(Locale.ROOT) }.map { Folder(it, subfolders(it, showHidden)?.size ?: 0) }
                 val files = if (pickFile == null) emptyList() else dir.listFiles().orEmpty()
-                    .filter { it.isFile && !it.name.startsWith(".") && it.name.endsWith(BackupArchive.EXTENSION, true) }
+                    .filter { it.isFile && it.name.endsWith(BackupArchive.EXTENSION, true) }
                     .sortedBy { it.name.lowercase(Locale.ROOT) }
                 folders to files
             }

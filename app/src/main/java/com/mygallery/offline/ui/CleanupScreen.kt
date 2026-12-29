@@ -63,6 +63,7 @@ fun CleanupScreen(
     accent: Color,
     onView: (List<PhotoItem>, PhotoItem) -> Unit,
     onDelete: (List<PhotoItem>) -> Unit,
+    onRemoveFromBackup: (Set<String>) -> Unit,
 ) {
     val context = LocalContext.current
     LaunchedEffect(photos.isEmpty()) { CleanupStore.scan(context, photos) }
@@ -176,7 +177,21 @@ fun CleanupScreen(
     if (confirm) {
         val emptied = sets.count { group -> group.all { it.id in CleanupStore.selected } }
         val warning = if (emptied == 0) "" else " $emptied set${if (emptied == 1) "" else "s"} will have no copy left."
-        AlertDialog(
+        val paths = chosen.map { it.path }.toSet()
+        val backedUp = remember(paths) { com.mygallery.offline.data.BackupSync.tracked(context, paths).first }
+        if (backedUp) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Delete ${chosen.size}?") },
+            text = { Text("Some of these are in a back-up. Originals go to the Bin for 30 days.$warning") },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { confirm = false; onDelete(chosen) }) { Text("Delete original") }
+                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths); CleanupStore.selected.clear() }) { Text("Remove from back-up") }
+                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths); onDelete(chosen) }) { Text("Both") }
+                    TextButton(onClick = { confirm = false }) { Text("Cancel") }
+                }
+            },
+        ) else AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Move ${chosen.size} to Bin?") },
             text = { Text("They can be restored for 30 days.$warning") },

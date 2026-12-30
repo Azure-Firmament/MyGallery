@@ -15,6 +15,7 @@ import com.mygallery.offline.data.BackupSync
 import com.mygallery.offline.data.LinkedBackup
 import com.mygallery.offline.data.SyncInput
 import com.mygallery.offline.data.SyncPlan
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

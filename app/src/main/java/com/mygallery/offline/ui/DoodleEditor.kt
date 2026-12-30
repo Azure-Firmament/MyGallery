@@ -285,6 +285,7 @@ internal fun ColourDialog(start: Color, accent: Color, onDismiss: () -> Unit, on
         hex = "%06X".format(c.toArgb() and 0xFFFFFF)
     }
     Dialog(onDismissRequest = onDismiss) {
+        BlurWhileShown()
         Column(Modifier.background(Color(0xFF262626), RoundedCornerShape(24.dp)).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(Modifier.size(220.dp).pointerInput(Unit) {
                 awaitEachGesture {

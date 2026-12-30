@@ -64,12 +64,12 @@ fun ManageBackup(
                 }
             }
         }
-    } else if (backup == null) AlertDialog(
+    } else if (backup == null) BlurredAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Which Back-Up?") },
         text = { Column { targets.forEach { Text(it.file.name, Modifier.fillMaxWidth().clickable { chosen = it }.padding(vertical = 12.dp)) } } },
         confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
-    ) else if (!stopping) AlertDialog(
+    ) else if (!stopping) BlurredAlertDialog(
         onDismissRequest = onClose,
         title = { Text(backup.file.name) },
         text = {
@@ -95,7 +95,7 @@ fun ManageBackup(
                 .onSuccess { toast("Back-up stopped. The file was kept") }.onFailure { toast(it.message ?: "Couldn't stop") }
             onClose()
         }
-        AlertDialog(
+        BlurredAlertDialog(
             onDismissRequest = onClose,
             title = { Text("Stop Back-Up?") },
             text = { Text("${backup.file.name} stays where it is, but will no longer be synced.") },

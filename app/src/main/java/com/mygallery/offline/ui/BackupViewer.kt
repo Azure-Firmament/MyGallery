@@ -173,12 +173,12 @@ private fun BackupScreen(uri: Uri, colors: BackupColors, windowColor: Color, sho
     }
     LaunchedEffect(Unit) {
         if (GalleryRepository(context).storageAccess() != StorageAccess.ALL_FILES) {
-            leave("Open MyGallery and allow All files access first")
+            leave("Open Azure Gallery and allow All files access first")
             return@LaunchedEffect
         }
         val name = withContext(Dispatchers.IO) { BackupLink.displayName(context, uri) }
         if (!name.endsWith(".mzs", ignoreCase = true)) {
-            leave("Not a MyGallery back-up")
+            leave("Not a Azure Gallery back-up")
             return@LaunchedEffect
         }
         val found = withContext(Dispatchers.IO) { BackupLink.resolve(context, uri) }
@@ -229,6 +229,7 @@ private fun BackupScreen(uri: Uri, colors: BackupColors, windowColor: Color, sho
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BackupAlbum(
     backup: StreamBackup, file: File, password: String, colors: BackupColors, windowColor: Color,
@@ -283,7 +284,12 @@ private fun BackupAlbum(
                 verticalArrangement = Arrangement.spacedBy(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                    Box(Modifier.aspectRatio(1f).background(windowColor).clickable {
+                    Box(Modifier.aspectRatio(1f).background(windowColor).combinedClickable(
+                        onLongClick = {
+                            listOpen = false; places = false; selecting = true
+                            if (item.id !in selected) selected.add(item.id)
+                        },
+                    ) {
                         if (selecting) {
                             if (item.id in selected) selected.remove(item.id) else selected.add(item.id)
                         } else viewing = index
@@ -317,7 +323,7 @@ private fun BackupAlbum(
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.graphicsLayer { alpha = if (hidden) 0f else 1f },
             )
         }
-        IconButton(
+        if (selecting) IconButton(
             onClick = {
                 listOpen = false
                 places = false
@@ -328,7 +334,7 @@ private fun BackupAlbum(
                 }
             },
             modifier = Modifier.align(Alignment.TopEnd).padding(end = 56.dp, top = titleTop),
-        ) { Icon(Icons.Outlined.CheckCircle, "Select", tint = colors.text) }
+        ) { Icon(Icons.Outlined.CheckCircle, "Select All", tint = colors.text) }
         IconButton(onClick = { listOpen = false; places = true }, modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = titleTop)) {
             Icon(Icons.Outlined.Check, "Add to Library", tint = colors.text)
         }

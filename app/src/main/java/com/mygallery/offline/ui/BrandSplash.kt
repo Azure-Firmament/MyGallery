@@ -16,7 +16,7 @@ fun BrandSplash(modifier: Modifier = Modifier) {
     Box(modifier = modifier.fillMaxSize().background(Color(0xFF14213D))) {
         Image(
             painter = painterResource(R.drawable.splash_screen),
-            contentDescription = "MyGallery",
+            contentDescription = "Azure Gallery",
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )

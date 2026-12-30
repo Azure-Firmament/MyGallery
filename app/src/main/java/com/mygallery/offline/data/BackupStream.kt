@@ -159,7 +159,8 @@ class StreamBackup private constructor(
 }
 
 /** What is already known about an opened back-up file. */
-class BackupLinkInfo(val albumDir: String?, val password: String?)
+/** [folders] pairs each folder of the back-up with where it is on this phone, or null when it isn't. */
+class BackupLinkInfo(val albumDir: String?, val password: String?, val folders: List<Pair<String, String?>>)
 
 object BackupLink {
     fun displayName(context: Context, uri: Uri): String {
@@ -220,12 +221,13 @@ object BackupLink {
             }
             recorded = file.absolutePath
         }
-        val dir = found.getJSONArray("folders").objects().flatMap { folder ->
+        val folders = found.getJSONArray("folders").objects().map { folder ->
             val dirs = folder.getJSONArray("albumFolders")
-            List(dirs.length()) { dirs.getString(it) }
-        }.firstOrNull { path ->
-            File(path).listFiles()?.any { it.isFile && !it.name.startsWith(".") } == true
+            folder.getString("name") to List(dirs.length()) { dirs.getString(it) }.firstOrNull { path ->
+                File(path).listFiles()?.any { it.isFile && !it.name.startsWith(".") } == true
+            }
         }
-        BackupLinkInfo(dir, runCatching { BackupSync.password(context, File(recorded)) }.getOrNull())
+        val dir = folders.firstNotNullOfOrNull { it.second }
+        BackupLinkInfo(dir, runCatching { BackupSync.password(context, File(recorded)) }.getOrNull(), folders)
     }.getOrNull()
 }

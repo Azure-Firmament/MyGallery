@@ -79,6 +79,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import com.mygallery.offline.EXTRA_BACKUP_PATH
 import com.mygallery.offline.albumIntent
 import com.mygallery.offline.data.BackupAuto
 import com.mygallery.offline.data.BackupLink
@@ -102,6 +103,11 @@ import java.nio.ByteBuffer
 
 /** Shows a .mzs opened from a file manager, without extracting it. */
 class BackupViewActivity : ComponentActivity() {
+    companion object {
+        /** The folder to show, when the gallery switches to one that isn't on this phone. */
+        const val EXTRA_FOLDER = "folder"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -133,7 +139,7 @@ class BackupViewActivity : ComponentActivity() {
             val scheme = if (dark) darkColorScheme(primary = accent, background = bg, surface = bg) else lightColorScheme(primary = accent, background = bg, surface = bg)
             MaterialTheme(colorScheme = scheme) {
                 Box(Modifier.fillMaxSize().background(bg)) {
-                    BackupScreen(uri, colors, if (dark) Color(0xFF2A2A2A) else Color(0xFFF4F4F4), current.showHiddenFolders)
+                    BackupScreen(uri, intent.getStringExtra(EXTRA_FOLDER), colors, if (dark) Color(0xFF2A2A2A) else Color(0xFFF4F4F4), current.showHiddenFolders)
                 }
             }
         }
@@ -141,11 +147,12 @@ class BackupViewActivity : ComponentActivity() {
 }
 
 @Composable
-private fun BackupScreen(uri: Uri, colors: BackupColors, windowColor: Color, showHidden: Boolean) {
+private fun BackupScreen(uri: Uri, wanted: String?, colors: BackupColors, windowColor: Color, showHidden: Boolean) {
     val context = LocalContext.current
     val activity = context as ComponentActivity
     val scope = rememberCoroutineScope()
     var file by remember { mutableStateOf<File?>(null) }
+    var folders by remember { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
     var stream by remember { mutableStateOf<StreamBackup?>(null) }
     var password by remember { mutableStateOf("") }
     var asking by remember { mutableStateOf(false) }
@@ -189,8 +196,11 @@ private fun BackupScreen(uri: Uri, colors: BackupColors, windowColor: Color, sho
         file = found
         val link = withContext(Dispatchers.IO) { BackupLink.find(context, found) }
         val dir = link?.albumDir
-        if (dir != null) {
-            context.startActivity(albumIntent(context, dir, fresh = false))
+        folders = link?.folders.orEmpty()
+        if (dir != null && wanted == null) {
+            val open = albumIntent(context, dir, fresh = false)
+            if (folders.size > 1) open.putExtra(EXTRA_BACKUP_PATH, found.absolutePath)
+            context.startActivity(open)
             activity.finish()
             return@LaunchedEffect
         }
@@ -211,7 +221,8 @@ private fun BackupScreen(uri: Uri, colors: BackupColors, windowColor: Color, sho
     val opened = stream
     val source = file
     if (opened != null && source != null) {
-        BackupAlbum(opened, source, password, colors, windowColor, showHidden, ::toast)
+        val extracted = folders.mapNotNull { (name, dir) -> dir?.let { name to it } }.toMap()
+        BackupAlbum(opened, source, password, colors, windowColor, showHidden, ::toast, wanted, extracted)
     } else if (asking) {
         Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().padding(16.dp), verticalArrangement = Arrangement.Center) {
             Text(source?.name.orEmpty(), color = colors.muted, fontSize = 15.sp)
@@ -233,12 +244,12 @@ private fun BackupScreen(uri: Uri, colors: BackupColors, windowColor: Color, sho
 @Composable
 private fun BackupAlbum(
     backup: StreamBackup, file: File, password: String, colors: BackupColors, windowColor: Color,
-    showHidden: Boolean, toast: (String) -> Unit,
+    showHidden: Boolean, toast: (String) -> Unit, start: String?, extracted: Map<String, String>,
 ) {
     val context = LocalContext.current
     val activity = context as ComponentActivity
     val scope = rememberCoroutineScope()
-    var current by remember { mutableIntStateOf(0) }
+    var current by remember { mutableIntStateOf(backup.folders.indexOf(start).coerceAtLeast(0)) }
     var listOpen by remember { mutableStateOf(false) }
     var places by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
@@ -381,7 +392,11 @@ private fun BackupAlbum(
                             }
                             .clickable {
                                 if (!mine) {
-                                    current = index
+                                    val onPhone = extracted[name]
+                                    if (onPhone != null) {
+                                        context.startActivity(albumIntent(context, onPhone, fresh = false).putExtra(EXTRA_BACKUP_PATH, file.absolutePath))
+                                        activity.finish()
+                                    } else current = index
                                     scope.launch { progress.snapTo(0f) }
                                 }
                                 listOpen = false

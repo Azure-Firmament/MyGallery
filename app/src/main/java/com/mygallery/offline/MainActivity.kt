@@ -5,6 +5,7 @@
 
 package com.mygallery.offline
 
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.focus.focusRequester
@@ -263,6 +264,8 @@ private val Danger = Color(0xFFFF6B60)
 
 private enum class Page { PHOTOS, ALBUMS, ALBUM, OTHER_ALBUMS, SETTINGS, BIN, MOVE_COPY, ICON_PICK, SEARCH, CLEANUP }
 private const val EXTRA_ALBUM_PATH = "mygallery.album_path"
+/** Set when an album is opened from a .mzs with several folders, so the header can switch between them. */
+internal const val EXTRA_BACKUP_PATH = "mygallery.backup_path"
 
 /** Opens the gallery on an album; [fresh] rebuilds it so newly added files and dates are read. */
 internal fun albumIntent(context: android.content.Context, path: String?, fresh: Boolean): Intent =
@@ -274,7 +277,10 @@ internal fun albumIntent(context: android.content.Context, path: String?, fresh:
 private data class ShortcutDraft(val entry: AlbumEntry, val label: String, val icon: PhotoItem?)
 
 /** Album a home screen shortcut asked to open; consumed by GalleryApp once the album list is known. */
-private object ShortcutRoute { var albumPath by mutableStateOf<String?>(null) }
+private object ShortcutRoute {
+    var albumPath by mutableStateOf<String?>(null)
+    var backupPath: String? = null
+}
 private data class PhotoGroup(val title: String, val photos: List<PhotoItem>, val source: String? = null, val key: String = title)
 
 private class GlideSelection {
@@ -352,8 +358,14 @@ class MainActivity : ComponentActivity() {
             }.build(),
         )
         // a rebuilt screen must not follow the launch shortcut again
-        if (savedInstanceState == null) ShortcutRoute.albumPath = intent?.getStringExtra(EXTRA_ALBUM_PATH)
-        addOnNewIntentListener { ShortcutRoute.albumPath = it.getStringExtra(EXTRA_ALBUM_PATH) }
+        if (savedInstanceState == null) {
+            ShortcutRoute.backupPath = intent?.getStringExtra(EXTRA_BACKUP_PATH)
+            ShortcutRoute.albumPath = intent?.getStringExtra(EXTRA_ALBUM_PATH)
+        }
+        addOnNewIntentListener {
+            ShortcutRoute.backupPath = it.getStringExtra(EXTRA_BACKUP_PATH)
+            ShortcutRoute.albumPath = it.getStringExtra(EXTRA_ALBUM_PATH)
+        }
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -527,6 +539,7 @@ private fun GalleryApp() {
     var syncTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     var manageTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
     var manageDirs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var stopAfterSync by remember { mutableStateOf<Pair<java.io.File, Set<String>>?>(null) }
     var startNewBackup by remember { mutableStateOf<() -> Unit>({}) }
     var confirmForever by remember { mutableStateOf<Pair<Int, () -> Unit>?>(null) }
     var issues by remember { mutableStateOf<List<BackupIssue>>(emptyList()) }
@@ -737,6 +750,14 @@ private fun GalleryApp() {
     }
     val selectedAlbumEntries = albumEntries.filter { it.path in selectedAlbums }
     val routedAlbum = ShortcutRoute.albumPath
+    var switchFile by remember { mutableStateOf<java.io.File?>(null) }
+    var switchFolders by remember { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
+    LaunchedEffect(switchFile) {
+        val file = switchFile
+        switchFolders = if (file == null) emptyList()
+        else withContext(Dispatchers.IO) { com.mygallery.offline.data.BackupLink.find(context.applicationContext, file)?.folders.orEmpty() }
+    }
+    LaunchedEffect(page) { if (page == Page.PHOTOS || page == Page.ALBUMS) switchFile = null }
     LaunchedEffect(routedAlbum, albumEntries, scannedOnce) {
         val wanted = routedAlbum ?: return@LaunchedEffect
         val entry = albumEntries.firstOrNull { wanted in it.folders }
@@ -746,6 +767,7 @@ private fun GalleryApp() {
             viewerItems = emptyList(); viewerInfo = false
             albumFromRecent = false
             albumPath = entry.path; albumTitle = entry.name; albumParentOther = entry.other; page = Page.ALBUM
+            switchFile = ShortcutRoute.backupPath?.let { java.io.File(it) }
         } else if (scannedOnce) {
             ShortcutRoute.albumPath = null
             Toast.makeText(context, "That album no longer exists", Toast.LENGTH_SHORT).show()
@@ -1258,6 +1280,21 @@ private fun GalleryApp() {
                                 else -> page = Page.PHOTOS
                             }
                         }, onGrid = { startSelect() },
+                        choices = if (page == Page.ALBUM && switchFolders.any { (_, dir) -> dir != null && albumByPath[dir]?.path == albumPath })
+                            switchFolders.map { it.first } else emptyList(),
+                        onChoice = { index ->
+                            val (name, dir) = switchFolders[index]
+                            val entry = dir?.let { albumByPath[it] }
+                            val file = switchFile
+                            if (entry != null) {
+                                selectedPhotos.clear()
+                                albumPath = entry.path; albumTitle = entry.name; albumParentOther = entry.other
+                            } else if (file != null) context.startActivity(
+                                Intent(context, com.mygallery.offline.ui.BackupViewActivity::class.java)
+                                    .setData(android.net.Uri.fromFile(file))
+                                    .putExtra(com.mygallery.offline.ui.BackupViewActivity.EXTRA_FOLDER, name),
+                            )
+                        },
                     )
                     if (selectionMode) SelectionActionBar(
                         isBin = page == Page.BIN,
@@ -1771,7 +1808,12 @@ private fun GalleryApp() {
         )
         SyncFlow(syncTargets, backupColors, input = { backup ->
             BackupAuto.input(backup, photos, repository.scanBin(), metaOverrides)
+        }, onSynced = { file ->
+            stopAfterSync?.takeIf { it.first == file }?.let { (_, dirs) ->
+                runCatching { com.mygallery.offline.data.BackupEdit.stop(context, file, dirs) }.onFailure { showToast("Couldn't stop the back-up") }
+            }
         }, toast = ::showToast, showHidden = prefs.showHiddenFolders, onClose = {
+            stopAfterSync = null
             // an item can be in more than one back-up: update them one after another
             syncQueue = syncQueue.drop(1)
             syncTargets = syncQueue.take(1)
@@ -1779,7 +1821,13 @@ private fun GalleryApp() {
             metaOverrides = com.mygallery.offline.data.MetaDateStore.load(context)
             doRefresh()
         })
-        ManageBackup(manageTargets, manageDirs, backupColors, ::showToast, onNew = { manageTargets = emptyList(); startNewBackup() }) {
+        ManageBackup(manageTargets, manageDirs, backupColors, ::showToast, onNew = { manageTargets = emptyList(); startNewBackup() },
+            current = { backup -> BackupAuto.input(backup, photos, repository.scanBin(), metaOverrides) },
+            onRemoved = { backup, stop ->
+                if (stop) stopAfterSync = backup.file to manageDirs
+                syncQueue = listOf(backup)
+                syncTargets = listOf(backup)
+            }) {
             manageTargets = emptyList()
             clearSelection()
         }
@@ -2231,12 +2279,21 @@ private fun Modifier.headerShade(bg: Color): Modifier = this
     .pointerInput(Unit) { detectTapGestures { } }
 
 @Composable
-private fun SubPageHeader(title: String, showGrid: Boolean, closeIcon: Boolean = false, textColor: Color, overlay: Boolean = false, onBack: () -> Unit, onGrid: () -> Unit) {
+private fun SubPageHeader(title: String, showGrid: Boolean, closeIcon: Boolean = false, textColor: Color, overlay: Boolean = false, onBack: () -> Unit, onGrid: () -> Unit, choices: List<String> = emptyList(), onChoice: (Int) -> Unit = {}) {
     val bg = MaterialTheme.colorScheme.background
+    var listOpen by remember { mutableStateOf(false) }
     val backing = if (overlay) Modifier.headerShade(bg) else Modifier.background(bg)
     Row(Modifier.fillMaxWidth().then(backing).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(if (closeIcon) Icons.Outlined.Close else BackChevron, contentDescription = if (closeIcon) "Close" else "Back", tint = textColor) }
-        Text(title, modifier = Modifier.weight(1f), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.weight(1f)) {
+            Row(Modifier.clickable(enabled = choices.isNotEmpty()) { listOpen = true }, verticalAlignment = Alignment.CenterVertically) {
+                Text(title, modifier = Modifier.weight(1f, fill = false), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (choices.isNotEmpty()) Icon(Icons.Outlined.KeyboardArrowDown, "Switch Album", tint = textColor)
+            }
+            DropdownMenu(expanded = listOpen, onDismissRequest = { listOpen = false }) {
+                choices.forEachIndexed { index, name -> DropdownMenuItem(text = { Text(name) }, onClick = { listOpen = false; onChoice(index) }) }
+            }
+        }
     }
 }
 

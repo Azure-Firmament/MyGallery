@@ -6,6 +6,8 @@ import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.io.outputstream.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
+import java.util.Locale
 import java.io.File
 import java.io.IOException
 
@@ -127,6 +129,62 @@ object BackupEdit {
         val folders = BackupSync.record(context, file).getJSONArray("folders")
         return List(folders.length()) { folders.getJSONObject(it).getString("name") }
     }
+
+    /**
+     * Counts what the albums in [albumDirs] still have to take out of [file], and with [exclude] marks it
+     * so the next sync removes it. Items added later are synced as usual. [current] is one list per syncing folder.
+     */
+    fun albumContents(context: Context, file: File, albumDirs: Set<String>, current: List<List<SyncFile>>, exclude: Boolean): Int =
+        synchronized(BackupSync.storeLock) {
+            val all = BackupSync.records(context)
+            val random = SecureRandom()
+            var count = 0
+            for (i in 0 until all.length()) {
+                val record = all.getJSONObject(i)
+                if (record.getString("file") != file.absolutePath) continue
+                val folders = record.getJSONArray("folders")
+                var live = 0
+                for (f in 0 until folders.length()) {
+                    val folder = folders.getJSONObject(f)
+                    if (folder.optBoolean("stopped")) continue
+                    val now = current.getOrNull(live++).orEmpty()
+                    val dirs = folder.getJSONArray("albumFolders")
+                    if ((0 until dirs.length()).none { dirs.getString(it) in albumDirs }) continue
+                    val items = folder.getJSONArray("items")
+                    val known = List(items.length()) { items.getJSONObject(it) }
+                    val used = HashSet<JSONObject>()
+                    now.forEach next@{ present ->
+                        val source = File(present.path)
+                        if (!source.isFile) return@next
+                        // by path first, then as a file that was renamed or moved
+                        val item = known.firstOrNull { it !in used && it.getString("path") == present.path }
+                            ?: known.firstOrNull {
+                                it !in used && !File(it.getString("path")).isFile &&
+                                    it.getLong("size") == source.length() && it.getLong("modified") == source.lastModified()
+                            }
+                        if (item != null) {
+                            used.add(item)
+                            if (item.optBoolean("excluded")) return@next
+                            item.put("path", present.path).put("size", source.length()).put("modified", source.lastModified())
+                                .put("excluded", true).put("pending", false)
+                            item.remove("dismissed")
+                        } else {
+                            // not synced yet: remembered as taken out, so the next sync skips it
+                            val extension = source.extension.lowercase(Locale.ROOT)
+                            val token = (1..16).joinToString("") { random.nextInt(10).toString() }
+                            val entry = folder.getString("name") + "/" + token + if (extension.isEmpty()) "" else ".$extension"
+                            items.put(
+                                JSONObject().put("path", present.path).put("entry", entry).put("size", source.length())
+                                    .put("modified", source.lastModified()).put("taken", present.takenMillis).put("excluded", true),
+                            )
+                        }
+                        count++
+                    }
+                }
+            }
+            if (exclude) BackupSync.write(context, all)
+            count
+        }
 
     /**
      * Ends syncing. With [albumDirs] only the folders mirroring those albums stop, and their

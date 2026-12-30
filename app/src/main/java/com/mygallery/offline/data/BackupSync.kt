@@ -241,7 +241,10 @@ object BackupSync {
                         index, item.getString("entry"), null, item.getString("path"), item.getLong("size"),
                         item.getLong("modified"), item.getLong("taken"), off,
                     )
-                    if (off) excluded.add(frozen) else if (frozen.entry in stored) kept.add(frozen)
+                    if (off) {
+                        if (frozen.entry in stored) removed++
+                        excluded.add(frozen)
+                    } else if (frozen.entry in stored) kept.add(frozen)
                 }
                 return@forEachIndexed
             }

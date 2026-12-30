@@ -28,6 +28,7 @@ fun SyncFlow(
     targets: List<LinkedBackup>,
     colors: BackupColors,
     input: suspend (LinkedBackup) -> SyncInput,
+    onSynced: (File) -> Unit = {},
     toast: (String) -> Unit,
     onClose: () -> Unit,
     showHidden: Boolean = false,
@@ -54,6 +55,7 @@ fun SyncFlow(
             val changed = withContext(Dispatchers.IO) {
                 BackupSync.apply(context, ready, recover, originals, { ensureActive() }) { done, total -> progress = done to total }
             }
+            onSynced(ready.file)
             toast(if (changed) "Back-up synced" else "Already up to date")
             onClose()
         } finally {

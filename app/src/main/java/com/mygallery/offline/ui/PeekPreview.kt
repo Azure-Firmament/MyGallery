@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -111,7 +112,13 @@ fun PeekOverlay(state: PeekState, surface: Color, textColor: Color, accent: Colo
         else progress.animateTo(1f, tween(240, easing = CubicBezierEasing(.2f, .9f, .25f, 1.08f)))
     }
     var aspect by remember(state.token) { mutableFloatStateOf(initialAspect(context, item)) }
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    // The holding finger already belongs to the grid; any other finger stops here.
+    BoxWithConstraints(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
         val maxMediaWidth = maxWidth * 0.94f
         val maxMediaHeight = maxHeight * 0.86f - 116.dp
         var mediaWidth = maxMediaWidth

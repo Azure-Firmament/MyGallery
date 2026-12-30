@@ -21,7 +21,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="MyGallery"
+        android:label="Azure Gallery"
         android:icon="@mipmap/app_icon"
         android:roundIcon="@mipmap/app_icon"
         android:supportsRtl="true"
@@ -50,7 +50,7 @@
         <activity
             android:name=".data.SaveSharedActivity"
             android:exported="true"
-            android:label="Save to MyGallery"
+            android:label="Save to Azure Gallery"
             android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|uiMode"
@@ -67,7 +67,7 @@
         <activity
             android:name=".ui.BackupViewActivity"
             android:exported="true"
-            android:label="MyGallery"
+            android:label="Azure Gallery"
             android:theme="@style/Theme.MyGallery">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -129,7 +129,7 @@
         <service
             android:name=".data.VideoWallpaperA"
             android:exported="true"
-            android:label="MyGallery live"
+            android:label="Azure Gallery live"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />
@@ -139,7 +139,7 @@
         <service
             android:name=".data.VideoWallpaperB"
             android:exported="true"
-            android:label="MyGallery live"
+            android:label="Azure Gallery live"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />

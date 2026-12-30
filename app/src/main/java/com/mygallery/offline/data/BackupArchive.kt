@@ -137,7 +137,7 @@ object BackupArchive {
     /** Reads the manifest. Throws with a message fit to show, including for a wrong password. */
     fun open(file: File, password: String): BackupContents = try {
         ZipFile(file, password.toCharArray()).use { zip ->
-            val header = zip.getFileHeader(MANIFEST) ?: throw IOException("This isn't a MyGallery back-up")
+            val header = zip.getFileHeader(MANIFEST) ?: throw IOException("This isn't a Azure Gallery back-up")
             val json = JSONObject(zip.getInputStream(header).use { String(it.readBytes()) })
             val names = json.getJSONArray("folders")
             val folders = List(names.length()) { names.getString(it) }

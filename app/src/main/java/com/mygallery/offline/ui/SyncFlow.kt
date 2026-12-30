@@ -90,7 +90,7 @@ fun SyncFlow(
     LaunchedEffect(chosen) { chosen?.let { prepare(it, false) } }
 
     val backup = chosen
-    if (backup == null && targets.isNotEmpty()) AlertDialog(
+    if (backup == null && targets.isNotEmpty()) BlurredAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Which Back-Up?") },
         text = {
@@ -100,7 +100,7 @@ fun SyncFlow(
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
-    if (backup != null && missing && !locating) AlertDialog(
+    if (backup != null && missing && !locating) BlurredAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Back-Up File Not Found") },
         text = { Text("${backup.file.name} has been moved or deleted. Recreating writes a new file from the originals still on this phone; copies of deleted originals are lost.") },
@@ -136,7 +136,7 @@ fun SyncFlow(
         plan = null
         step { commit(current, recoverLost ?: false, originals) }
     }
-    if (ready != null && ready.lost.isNotEmpty() && recoverLost == null) AlertDialog(
+    if (ready != null && ready.lost.isNotEmpty() && recoverLost == null) BlurredAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Missing from Back-Up") },
         text = {
@@ -144,7 +144,7 @@ fun SyncFlow(
             val beyond = ready.lost.count { it.source == null }
             val recoverable = count - beyond
             Text(
-                "$count ${if (count == 1) "item was" else "items were"} removed from the file outside MyGallery. " +
+                "$count ${if (count == 1) "item was" else "items were"} removed from the file outside Azure Gallery. " +
                     (if (recoverable > 0) "Recover $recoverable from the originals?" else "") +
                     (if (beyond > 0) " $beyond can't be recovered, as the original is gone." else ""),
             )
@@ -161,7 +161,7 @@ fun SyncFlow(
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
-    else if (ready != null && ready.deleted.isNotEmpty()) AlertDialog(
+    else if (ready != null && ready.deleted.isNotEmpty()) BlurredAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Recover Deleted Originals?") },
         text = {

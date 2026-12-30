@@ -43,6 +43,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.ui.draw.blur
 import com.mygallery.offline.ui.PeekOverlay
+import com.mygallery.offline.ui.BlurredAlertDialog
+import com.mygallery.offline.ui.dialogBlur
 import com.mygallery.offline.ui.PeekState
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -989,7 +991,7 @@ private fun GalleryApp() {
     LaunchedEffect(sheet, dialog, peek.keep) { if (peek.keep && sheet == null && dialog == null) peek.close() }
 
     MaterialTheme(colorScheme = scheme) {
-        Box(Modifier.fillMaxSize().dragAndDropTarget(
+        Box(Modifier.fillMaxSize().dialogBlur().dragAndDropTarget(
             shouldStartDragAndDrop = { event ->
                 val drag = event.toAndroidDragEvent()
                 val types = drag.clipDescription
@@ -1654,7 +1656,7 @@ private fun GalleryApp() {
                     onRestore = { dialog = null; restoring = true },
                     onCancel = { dialog = null },
                 )
-                "delete_albums" -> AlertDialog(
+                "delete_albums" -> BlurredAlertDialog(
                     onDismissRequest = { dialog = null },
                     title = { Text("Delete ${selectedAlbums.size} Album${if (selectedAlbums.size == 1) "" else "s"}?") },
                     text = { Text("${selectedAlbumEntries.sumOf { it.photos.size }} photos move to the Bin and can be restored for 30 days.", color = muted) },
@@ -1722,7 +1724,7 @@ private fun GalleryApp() {
         backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
         backupRemoval?.let { (paths, then) ->
             val count = paths.size
-            AlertDialog(
+            BlurredAlertDialog(
                 onDismissRequest = { backupRemoval = null },
                 title = { Text("Remove $count Item${if (count == 1) "" else "s"} from Back-Up?") },
                 text = { Text("The cop${if (count == 1) "y" else "ies"} in the back-up file will be deleted.", color = muted) },
@@ -1731,7 +1733,7 @@ private fun GalleryApp() {
             )
         }
         confirmForever?.let { (count, proceed) ->
-            AlertDialog(
+            BlurredAlertDialog(
                 onDismissRequest = { confirmForever = null },
                 title = { Text("Delete $count Item${if (count == 1) "" else "s"} Permanently?") },
                 text = { Text("This can't be undone.", color = muted) },
@@ -1829,7 +1831,7 @@ private fun MoveCopyScreen(
 @Composable
 private fun ShortcutDialog(draft: ShortcutDraft, onLabel: (String) -> Unit, onPickIcon: () -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    AlertDialog(
+    BlurredAlertDialog(
         onDismissRequest = onCancel,
         confirmButton = { TextButton(onClick = onAdd, enabled = draft.label.isNotBlank()) { Text("ADD") } },
         dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
@@ -2064,7 +2066,7 @@ private fun MetaDateDialog(initialMillis: Long, timeOnly: Boolean = false, onCan
     val zone = ZoneId.systemDefault()
     val initial = Instant.ofEpochMilli(initialMillis).atZone(zone).toLocalDateTime()
     val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(6) }
-    AlertDialog(
+    BlurredAlertDialog(
         onDismissRequest = onCancel,
         title = { Text(if (timeOnly) "Set Time" else "Set Date") },
         text = { Column(Modifier.fillMaxWidth()) { DateTimeWheels(initial, timeOnly, pickers) } },
@@ -2086,7 +2088,7 @@ private fun BatchDateDialog(initialMillis: Long, count: Int, onCancel: () -> Uni
     val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(6) }
     var changeDate by remember { mutableStateOf(true) }
     var changeTime by remember { mutableStateOf(false) }
-    AlertDialog(
+    BlurredAlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Edit $count Item${if (count == 1) "" else "s"}") },
         text = {
@@ -2118,9 +2120,9 @@ private fun BatchDateDialog(initialMillis: Long, count: Int, onCancel: () -> Uni
 @Composable
 private fun AccessGate(onAllFiles: () -> Unit, onLimited: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xFF14213D))) { Image(painterResource(R.mipmap.app_icon_foreground), contentDescription = "MyGallery", modifier = Modifier.fillMaxSize()) }
+        Box(Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xFF14213D))) { Image(painterResource(R.mipmap.app_icon_foreground), contentDescription = "Azure Gallery", modifier = Modifier.fillMaxSize()) }
         Spacer(Modifier.height(28.dp))
-        Text("MyGallery", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+        Text("Azure Gallery", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(16.dp))
         Text("Gallery needs access to your files to show your photos. Nothing leaves your device.", color = Color(0xFFE1E6F0), fontSize = 16.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(24.dp))
@@ -2142,9 +2144,7 @@ private fun RootHeader(selectedTab: Page, pagerState: androidx.compose.foundatio
             }
             Spacer(Modifier.weight(1f))
             if (selectedTab != Page.PHOTOS) IconButton(onClick = onAdd) { Icon(Icons.Outlined.Add, "New Album", tint = textColor) }
-            IconButton(onClick = if (selectedTab == Page.PHOTOS) onGrid else onSort) {
-                Icon(if (selectedTab == Page.PHOTOS) Icons.Outlined.CheckCircle else Icons.Outlined.Sort, if (selectedTab == Page.PHOTOS) "Select" else "Sort", tint = textColor)
-            }
+            if (selectedTab != Page.PHOTOS) IconButton(onClick = onSort) { Icon(Icons.Outlined.Sort, "Sort", tint = textColor) }
         }
         // the pill and the search circle are centred as one; the gap matches the pill's 8dp inner edge
         Row(
@@ -2237,7 +2237,6 @@ private fun SubPageHeader(title: String, showGrid: Boolean, closeIcon: Boolean =
     Row(Modifier.fillMaxWidth().then(backing).windowInsetsPadding(WindowInsets.statusBars).height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(if (closeIcon) Icons.Outlined.Close else BackChevron, contentDescription = if (closeIcon) "Close" else "Back", tint = textColor) }
         Text(title, modifier = Modifier.weight(1f), color = textColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (showGrid) IconButton(onClick = onGrid) { Icon(Icons.Outlined.CheckCircle, contentDescription = "Select", tint = textColor) }
     }
 }
 

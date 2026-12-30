@@ -74,7 +74,7 @@ class PhotoEditorActivity : ComponentActivity() {
             finish()
             return
         }
-        setContent { PhotoEditor(File(path)) { finish() } }
+        setContent { Box(Modifier.fillMaxSize().dialogBlur()) { PhotoEditor(File(path)) { finish() } } }
     }
 
     companion object {

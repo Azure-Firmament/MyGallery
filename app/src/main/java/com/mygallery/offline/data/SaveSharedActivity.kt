@@ -19,7 +19,7 @@ class SaveSharedActivity : Activity() {
             listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
         }
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-            Toast.makeText(this, "Open MyGallery and allow all files access first", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Open Azure Gallery and allow all files access first", Toast.LENGTH_LONG).show()
             finish()
             return
         }

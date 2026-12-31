@@ -3319,7 +3319,7 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
         }
         Divider(color = line)
         SettingsSection("Library", accent)
-        SettingsRow("Back Up App Data", textColor, muted, "Temporary: for moving to the new app ID") { com.mygallery.offline.ui.AppDataBackupButton() }
+        SettingsRow("Restore App Data", textColor, muted, "Temporary: from the file in Download") { com.mygallery.offline.ui.AppDataRestoreButton() }
         Divider(color = line)
         val settingsContext = LocalContext.current
         val opener = remember { android.content.ComponentName(settingsContext, com.mygallery.offline.ui.BackupViewActivity::class.java) }

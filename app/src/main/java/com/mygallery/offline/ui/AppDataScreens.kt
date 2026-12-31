@@ -11,85 +11,111 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.mygallery.offline.data.AppDataBackup
+import com.mygallery.offline.data.AppDataRestore
+import com.mygallery.offline.data.GalleryRepository
+import com.mygallery.offline.data.StagedRestore
+import com.mygallery.offline.data.StorageAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** Temporary Settings button for the move to the new app ID. */
 @Composable
-fun AppDataBackupButton() {
+fun AppDataRestoreButton() {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val screenLock = rememberScreenLock("Back Up App Data")
-    var asking by remember { mutableStateOf(false) }
+    var source by remember { mutableStateOf<File?>(null) }
     var password by remember { mutableStateOf("") }
-    var again by remember { mutableStateOf("") }
     var progress by remember { mutableStateOf<String?>(null) }
+    var staged by remember { mutableStateOf<StagedRestore?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
 
     TextButton(onClick = {
-        screenLock {
-            password = ""
-            again = ""
-            asking = true
+        if (GalleryRepository(context).storageAccess() != StorageAccess.ALL_FILES) {
+            message = "Allow access to all files first."
+        } else {
+            val found = AppDataRestore.find()
+            if (found == null) {
+                message = "No AzureGallery-AppData file found in Download."
+            } else {
+                password = ""
+                source = found
+            }
         }
-    }) { Text("Back Up") }
+    }) { Text("Restore") }
 
-    fun start() {
+    fun start(file: File) {
         val chosen = password
-        asking = false
-        progress = "Preparing…"
+        source = null
+        progress = "Opening…"
         view.keepScreenOn = true
         scope.launch {
-            message = try {
-                val result = withContext(Dispatchers.IO) {
-                    AppDataBackup.export(context, chosen) { done, total -> progress = "Saving $done of $total" }
+            try {
+                staged = withContext(Dispatchers.IO) {
+                    AppDataRestore.prepare(context, file, chosen) { done, total -> progress = "Reading $done of $total" }
                 }
-                val lost = if (result.lostPasswords > 0) "\n${result.lostPasswords} saved password(s) couldn’t be read." else ""
-                "Saved to Download/${result.file.name}\nBin items: ${result.binItems}\nLinked back-ups: ${result.backups}$lost"
             } catch (failure: Exception) {
-                "Couldn’t back up: ${failure.message}"
+                message = "Couldn’t restore: ${failure.message}"
             }
             progress = null
             view.keepScreenOn = false
         }
     }
 
-    if (asking) BlurredAlertDialog(
-        onDismissRequest = { asking = false },
-        title = { Text("Set a Password") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("You’ll need it to restore. It can’t be recovered.")
-                OutlinedTextField(
-                    value = password, onValueChange = { password = it }, singleLine = true,
-                    label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier,
-                )
-                OutlinedTextField(
-                    value = again, onValueChange = { again = it }, singleLine = true,
-                    label = { Text("Confirm Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { start() }, enabled = password.isNotEmpty() && password == again) { Text("Back Up") }
-        },
-        dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
-    )
+    source?.let { file ->
+        BlurredAlertDialog(
+            onDismissRequest = { source = null },
+            title = { Text("Enter Password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(file.name)
+                    OutlinedTextField(
+                        value = password, onValueChange = { password = it }, singleLine = true,
+                        label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { start(file) }, enabled = password.isNotEmpty()) { Text("Restore") } },
+            dismissButton = { TextButton(onClick = { source = null }) { Text("Cancel") } },
+        )
+    }
 
     progress?.let { text ->
         BlurredAlertDialog(
             onDismissRequest = { },
-            title = { Text("Backing Up") },
+            title = { Text("Restoring") },
             text = { Text("$text\nKeep the app open.") },
             confirmButton = { },
+        )
+    }
+
+    staged?.let { ready ->
+        BlurredAlertDialog(
+            onDismissRequest = { },
+            title = { Text("Ready to Restore") },
+            text = { Text("Bin items: ${ready.binItems}\nLinked back-ups: ${ready.backups}\nThe app will restart.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    try {
+                        AppDataRestore.applyAndRestart(context, ready)
+                    } catch (failure: Exception) {
+                        staged = null
+                        message = "Couldn’t restore: ${failure.message}"
+                    }
+                }) { Text("Restart") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    AppDataRestore.discard(ready)
+                    staged = null
+                }) { Text("Cancel") }
+            },
         )
     }
 

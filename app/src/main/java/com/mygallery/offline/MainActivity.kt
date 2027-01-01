@@ -95,6 +95,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import com.mygallery.offline.ui.CardMargin
+import com.mygallery.offline.ui.glassCard
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -3345,32 +3349,34 @@ private fun AlbumTileBody(entry: AlbumEntry, selected: Boolean, showCheckbox: Bo
 private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offline.data.SkippedFolder>, topInset: Dp, muted: Color, textColor: Color, accent: Color, line: Color, onTheme: (GalleryTheme) -> Unit, onColumns: (Int) -> Unit, onBack: () -> Unit, onSkipped: () -> Unit, onDynamicColors: (Boolean) -> Unit = {}, onMetaDate: (Boolean) -> Unit = {}, issueCount: Int = 0, onIssues: () -> Unit = {}, onShowHidden: (Boolean) -> Unit = {}) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = topInset, bottom = 24.dp)) {
         SettingsSection("Appearance", accent)
+        SettingsCard(textColor) {
         SettingsRow("Theme", textColor, muted) {
             listOf(GalleryTheme.DARK to "Dark", GalleryTheme.LIGHT to "Light", GalleryTheme.SYSTEM to "System").forEach { (theme, label) -> ChoiceChip(label, prefs.theme == theme, accent) { onTheme(theme) } }
         }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
-            Divider(color = line)
+            SettingsDivider(textColor)
             SettingsRow("Match System Colors", textColor, muted, "Use your wallpaper’s accent color") {
-                androidx.compose.material3.Switch(checked = prefs.dynamicColors, onCheckedChange = onDynamicColors)
+                GallerySwitch(accent, muted, checked = prefs.dynamicColors, onCheckedChange = onDynamicColors)
             }
         }
-        Divider(color = line)
+        SettingsDivider(textColor)
         SettingsRow("Use the Photo’s Taken Date", textColor, muted, "Off: use the file’s date. Photos without a taken date use the file’s date") {
-            androidx.compose.material3.Switch(checked = prefs.useMetaDate, onCheckedChange = onMetaDate)
+            GallerySwitch(accent, muted, checked = prefs.useMetaDate, onCheckedChange = onMetaDate)
         }
-        Divider(color = line)
+        SettingsDivider(textColor)
         SettingsRow("Zoom Level", textColor, muted, "3–5 columns by day · 6–7 by month · 8 by year") {
             (3..8).forEach { col -> ChoiceChip(col.toString(), prefs.columns == col, accent) { onColumns(col) } }
         }
-        Divider(color = line)
+        }
         SettingsSection("Library", accent)
+        SettingsCard(textColor) {
         val settingsContext = LocalContext.current
         val opener = remember { android.content.ComponentName(settingsContext, com.mygallery.offline.ui.BackupViewActivity::class.java) }
         var opensMzs by remember {
             mutableStateOf(settingsContext.packageManager.getComponentEnabledSetting(opener) != android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
         }
         SettingsRow("Open .mzs Back-Ups from File Manager", textColor, muted, "Off: use Add Album > From Back-Up") {
-            androidx.compose.material3.Switch(checked = opensMzs, onCheckedChange = { on ->
+            GallerySwitch(accent, muted, checked = opensMzs, onCheckedChange = { on ->
                 opensMzs = on
                 settingsContext.packageManager.setComponentEnabledSetting(
                     opener,
@@ -3379,15 +3385,22 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
                 )
             })
         }
-        Divider(color = line)
+        SettingsDivider(textColor)
         SettingsRow("Display Hidden Folders", textColor, muted, "In the back-up folder picker only") {
-            androidx.compose.material3.Switch(checked = prefs.showHiddenFolders, onCheckedChange = onShowHidden)
+            GallerySwitch(accent, muted, checked = prefs.showHiddenFolders, onCheckedChange = onShowHidden)
         }
-        Divider(color = line)
+        if (issueCount > 0) SettingsDivider(textColor)
         if (issueCount > 0) Box(Modifier.clickable(onClick = onIssues)) {
             SettingsRow("Back-Up Issues", textColor, muted, "$issueCount to review") { Text("$issueCount", color = accent) }
         }
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) { Text("Storage", color = textColor); Text("All media stays on this device. No cloud, no account.", color = muted, fontSize = 13.sp) }
+        }
+        SettingsSection("Storage", accent)
+        SettingsCard(textColor) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Storage, null, tint = muted, modifier = Modifier.size(24.dp))
+                Text("All media stays on this device. No cloud, no account.", color = muted, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp))
+            }
+        }
     }
 }
 
@@ -3400,19 +3413,47 @@ private fun BackupRows(paths: Set<String>, onChange: (Set<String>, Boolean) -> U
 }
 
 @Composable
-private fun SettingsSection(label: String, accent: Color) { Text(label, color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp)) }
+private fun SettingsSection(label: String, accent: Color) { Text(label, color = accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = CardMargin + 10.dp, top = 20.dp, bottom = 10.dp)) }
+
+@Composable
+private fun SettingsCard(textColor: Color, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = CardMargin).glassCard(textColor), content = content)
+}
+
+@Composable
+private fun SettingsDivider(textColor: Color) { Divider(color = textColor.copy(alpha = .12f), modifier = Modifier.padding(horizontal = 16.dp)) }
+
+@Composable
+private fun GallerySwitch(accent: Color, muted: Color, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    androidx.compose.material3.Switch(
+        checked = checked, onCheckedChange = onCheckedChange,
+        colors = androidx.compose.material3.SwitchDefaults.colors(
+            checkedTrackColor = accent, checkedThumbColor = androidx.compose.ui.graphics.lerp(accent, Color.Black, .65f), checkedBorderColor = accent,
+            uncheckedTrackColor = Color.Transparent, uncheckedThumbColor = muted, uncheckedBorderColor = muted,
+        ),
+    )
+}
 
 @Composable
 private fun SettingsRow(title: String, textColor: Color, muted: Color, subtitle: String? = null, content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Text(title, color = textColor); subtitle?.let { Text(it, color = muted, fontSize = 13.sp) } }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), content = content)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) { Text(title, color = textColor, fontSize = 16.sp); subtitle?.let { Text(it, color = muted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp)) } }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
 
 @Composable
 private fun ChoiceChip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
-    Text(label, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (selected) accent else MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick).padding(horizontal = 9.dp, vertical = 7.dp), color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
+    val ink = MaterialTheme.colorScheme.onSurface
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        Modifier.clip(shape).background(if (selected) accent else ink.copy(alpha = .08f))
+            .border(1.dp, ink.copy(alpha = .16f), shape).clickable(onClick = onClick)
+            .heightIn(min = 40.dp).widthIn(min = 30.dp).padding(horizontal = if (label.length > 1) 12.dp else 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (!selected) ink else if (accent.luminance() > 0.35f) Color(0xFF14161C) else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
 }
 
 /** Frame decoded with BitmapFactory only, so large GIF/WebP files never start an animation or decode every frame. */
@@ -4445,13 +4486,12 @@ private fun SearchScreen(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     // the keyboard comes up for a new search, not on the way back from a result
     LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
-    val card = androidx.compose.ui.graphics.lerp(bg, textColor, .12f)
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
     fun showList(which: String) { focusManager.clearFocus(); listed = which }
 
     Column(Modifier.fillMaxSize().background(bg).padding(top = topInset).imePadding()) {
         if (listed.isEmpty()) Row(Modifier.fillMaxWidth().height(72.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(50)).background(card).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).height(48.dp).glassCard(textColor, 24).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(SearchLensIcon, null, tint = muted, modifier = Modifier.size(14.dp))
                 androidx.compose.foundation.text.BasicTextField(
                     value = query, onValueChange = onQuery, singleLine = true,
@@ -4490,14 +4530,20 @@ private fun SearchScreen(
             if (words.isNotEmpty() && OcrStore.status.isNotEmpty()) item(key = "reading") {
                 Text(OcrStore.status, color = muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
-            items(foundAlbums, key = { "top-${it.path}" }) { entry ->
-                SearchSummaryRow(SearchAlbumIcon, entry.name, entry.photos.size, textColor, muted) { onAlbum(entry) }
-            }
-            if (ready && hits.texts.isNotEmpty()) item(key = "top-text") {
-                SearchSummaryRow(TextScanIcon, "Images containing the text, \"${query.trim()}\"", hits.texts.size, textColor, muted) { showList("text") }
-            }
-            if (ready && hits.files.isNotEmpty()) item(key = "top-files") {
-                SearchSummaryRow(SearchFileIcon, "Images or videos with names containing \"${query.trim()}\"", hits.files.size, textColor, muted) { showList("files") }
+            val textHits = ready && hits.texts.isNotEmpty()
+            val fileHits = ready && hits.files.isNotEmpty()
+            if (foundAlbums.isNotEmpty() || textHits || fileHits) item(key = "summary") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = CardMargin).padding(bottom = 8.dp).glassCard(textColor)) {
+                    val rows = buildList {
+                        foundAlbums.forEach { entry -> add(SummaryLine(SearchAlbumIcon, entry.name, entry.photos.size) { onAlbum(entry) }) }
+                        if (textHits) add(SummaryLine(TextScanIcon, "Images containing the text, \"${query.trim()}\"", hits.texts.size) { showList("text") })
+                        if (fileHits) add(SummaryLine(SearchFileIcon, "Images or videos with names containing \"${query.trim()}\"", hits.files.size) { showList("files") })
+                    }
+                    rows.forEachIndexed { index, row ->
+                        if (index > 0) Divider(color = textColor.copy(alpha = .12f), modifier = Modifier.padding(start = 56.dp, end = 16.dp))
+                        SearchSummaryRow(row.icon, row.label, row.count, accent, textColor, muted, row.open)
+                    }
+                }
             }
             if (ready && hits.all.isNotEmpty()) {
                 item(key = "count") {
@@ -4513,7 +4559,7 @@ private fun SearchScreen(
                 items(hits.all.take(8).chunked(4), key = { "row-${it.first().id}" }) { row ->
                     Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         row.forEach { item ->
-                            Box(Modifier.weight(1f)) {
+                            Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))) {
                                 PhotoTile(item, selected = false, showCheckbox = false, hidden = item.id in hiddenIds, accent = accent, onBounds = { _, _ -> }, onClick = { onItem(hits.all, item) }, onLongClick = {}, onEnlarge = {})
                             }
                         }
@@ -4523,7 +4569,7 @@ private fun SearchScreen(
             }
             if (foundAlbums.isNotEmpty()) item(key = "albums") {
                 Text("Albums", color = muted, fontSize = 14.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp)).background(card)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = CardMargin).glassCard(textColor)) {
                     foundAlbums.forEachIndexed { index, entry ->
                         if (index > 0) Divider(color = textColor.copy(alpha = .12f), modifier = Modifier.padding(start = 76.dp))
                         SearchCardRow(entry.photos.firstOrNull(), entry.name, entry.photos.size, context, textColor, muted) { onAlbum(entry) }
@@ -4532,13 +4578,13 @@ private fun SearchScreen(
             }
             if (ready && hits.texts.isNotEmpty()) item(key = "recognition") {
                 Text("Text Recognition", color = muted, fontSize = 14.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp)).background(card)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = CardMargin).glassCard(textColor)) {
                     SearchCardRow(hits.texts.first(), query.trim(), hits.texts.size, context, textColor, muted) { showList("text") }
                 }
             }
             if (ready && hits.files.isNotEmpty()) item(key = "filename") {
                 Text("Filename", color = muted, fontSize = 14.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp)).background(card)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = CardMargin).glassCard(textColor)) {
                     SearchCardRow(hits.files.first(), query.trim(), hits.files.size, context, textColor, muted) { showList("files") }
                 }
             }
@@ -4547,9 +4593,9 @@ private fun SearchScreen(
 }
 
 @Composable
-private fun SearchSummaryRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, count: Int, textColor: Color, muted: Color, onClick: () -> Unit) {
+private fun SearchSummaryRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, count: Int, accent: Color, textColor: Color, muted: Color, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = textColor, modifier = Modifier.size(24.dp))
+        Icon(icon, null, tint = accent, modifier = Modifier.size(24.dp))
         Text(label, color = textColor, fontSize = 17.sp, modifier = Modifier.weight(1f).padding(horizontal = 16.dp))
         Text("$count", color = muted, fontSize = 14.sp)
     }
@@ -4566,6 +4612,8 @@ private fun SearchCardRow(cover: PhotoItem?, label: String, count: Int, context:
         Icon(SearchChevronIcon, null, tint = muted, modifier = Modifier.padding(start = 12.dp).size(8.dp, 13.dp))
     }
 }
+
+private class SummaryLine(val icon: androidx.compose.ui.graphics.vector.ImageVector, val label: String, val count: Int, val open: () -> Unit)
 
 private class Transfer(val copy: Boolean, val done: Int, val total: Int, val bytes: Long, val totalBytes: Long)
 

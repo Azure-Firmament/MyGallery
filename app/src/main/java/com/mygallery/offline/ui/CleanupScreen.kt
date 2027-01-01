@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
@@ -23,7 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +76,6 @@ fun CleanupScreen(
             ?.sortedByDescending { group -> group.maxOf { it.dateTakenMillis } }
     val duplicates = resolve(CleanupStore.duplicates)
     val similar = resolve(CleanupStore.similar)
-    val card = lerp(bg, textColor, .12f)
     val expanded = remember { mutableStateListOf<String>() }
     var confirm by remember { mutableStateOf(false) }
 
@@ -89,10 +89,10 @@ fun CleanupScreen(
     val open = CleanupStore.open
     if (open == null) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(top = topSpacer, bottom = 24.dp)) {
-            SummaryCard("Duplicates", duplicates, CleanupStore.status, card, textColor, muted, accent) {
+            SummaryCard("Duplicates", duplicates, CleanupStore.status, textColor, muted, accent) {
                 openSets(CleanupKind.DUPLICATES, duplicates)
             }
-            SummaryCard("Similar Images", similar, CleanupStore.similarStatus, card, textColor, muted, accent) {
+            SummaryCard("Similar Images", similar, CleanupStore.similarStatus, textColor, muted, accent) {
                 openSets(CleanupKind.SIMILAR, similar)
             }
         }
@@ -211,7 +211,6 @@ private fun SummaryCard(
     title: String,
     sets: List<List<PhotoItem>>?,
     status: String,
-    card: Color,
     textColor: Color,
     muted: Color,
     accent: Color,
@@ -220,34 +219,54 @@ private fun SummaryCard(
     val found = !sets.isNullOrEmpty()
     val items = sets.orEmpty().flatten()
     Column(
-        Modifier.fillMaxWidth().padding(start = 21.dp, end = 21.dp, top = 16.dp)
-            .clip(RoundedCornerShape(18.dp)).background(card)
+        Modifier.fillMaxWidth().padding(start = CardMargin, end = CardMargin, top = 16.dp)
+            .glassCard(textColor)
             .clickable(enabled = found, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 18.dp),
+            .padding(horizontal = 16.dp, vertical = 18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = textColor, fontSize = 18.sp, modifier = Modifier.weight(1f))
-            if (found) Text("${items.size}", color = muted, fontSize = 14.sp)
+            Text(title, color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            if (found) Text(
+                "${items.size} items", color = accent, fontSize = 13.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(accent.copy(alpha = .16f)).padding(horizontal = 12.dp, vertical = 4.dp),
+            )
         }
         if (found) {
             // two from each of the first sets, side by side
             val preview = sets.orEmpty().flatMap { it.take(2) }.take(4)
-            Row(Modifier.padding(top = 14.dp)) {
-                preview.forEach { PreviewImage(it, Modifier.weight(1f).aspectRatio(1f)) }
+            Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                preview.forEachIndexed { index, item ->
+                    Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
+                        PreviewImage(item, Modifier.fillMaxSize())
+                        if (index == 3 && items.size > 4) Box(Modifier.fillMaxSize().background(Color(0x73000000)), Alignment.Center) {
+                            Text("+${items.size - 4}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
                 repeat(4 - preview.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        val line = when {
-            status.isNotEmpty() -> status
-            sets == null -> "Waiting to scan"
-            sets.isEmpty() -> "None found"
-            else -> "Clean Up Now (${sizeText(items.sumOf { it.sizeBytes })})"
+        if (found && status.isEmpty()) {
+            val ink = if (accent.luminance() > 0.35f) Color(0xFF14161C) else Color.White
+            Row(
+                Modifier.padding(top = 18.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(50)).background(accent).clickable(onClick = onClick),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.CleaningServices, null, tint = ink, modifier = Modifier.size(20.dp))
+                Text("Clean Up Now (${sizeText(items.sumOf { it.sizeBytes })})", color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 8.dp))
+            }
+        } else {
+            val line = when {
+                status.isNotEmpty() -> status
+                sets == null -> "Waiting to scan"
+                else -> "None found"
+            }
+            Text(
+                line, color = muted, fontSize = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
+            )
         }
-        Text(
-            line, color = if (found && status.isEmpty()) accent else muted,
-            fontSize = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
-        )
     }
 }
 

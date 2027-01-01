@@ -5,6 +5,35 @@
 
 package com.mygallery.offline
 
+import androidx.compose.material.icons.outlined.AddToHomeScreen
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.EditCalendar
+import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.Gif
+import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Slideshow
+import androidx.compose.material.icons.outlined.SortByAlpha
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Update
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import com.mygallery.offline.ui.SheetGroup
+import com.mygallery.offline.ui.SheetHandle
+import com.mygallery.offline.ui.SheetInfo
+import com.mygallery.offline.ui.SheetRow
+import com.mygallery.offline.ui.SheetShape
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Search
@@ -1435,14 +1464,22 @@ private fun GalleryApp() {
         PeekOverlay(peek, surfaceColor, textColor, accent)
 
         if (sheet != null) {
+            val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val sheetScroll = rememberScrollState()
+            val sheetMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp
             ModalBottomSheet(
                 onDismissRequest = { sheet = null }, containerColor = surfaceColor, contentColor = textColor,
-                sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetState = sheetState, shape = SheetShape, dragHandle = { SheetHandle(accent) },
             ) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-                    Text(sheetTitle(sheet!!), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
+                // a new menu starts at its top
+                LaunchedEffect(sheet) { sheetScroll.scrollTo(0) }
+                Box(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().heightIn(max = sheetMax).verticalScroll(sheetScroll).padding(horizontal = 17.dp).padding(bottom = 7.dp)) {
+                    SheetGroup(surfaceColor) {
+                        SheetRow("Close", Icons.Outlined.Close, onClick = { scope.launch { sheetState.hide() }.invokeOnCompletion { sheet = null } })
+                    }
                     when (sheet) {
-                        "sort" -> listOf(
+                        "sort" -> SheetGroup(surfaceColor) { listOf(
                             GalleryAlbumSortIds.ALPHABETICAL_ASCENDING to "Alphabetical (A to Z)",
                             GalleryAlbumSortIds.ALPHABETICAL_DESCENDING to "Alphabetical (Z to A)",
                             GalleryAlbumSortIds.DATE_CREATED_NEWEST_FIRST to "Date Created (Newest First)",
@@ -1450,31 +1487,44 @@ private fun GalleryApp() {
                             GalleryAlbumSortIds.LAST_UPDATED_NEWEST_FIRST to "Last Updated (Newest First)",
                             GalleryAlbumSortIds.LAST_UPDATED_OLDEST_FIRST to "Last Updated (Oldest First)",
                             GalleryAlbumSortIds.MANUAL to "Manually",
-                        ).forEach { (id, label) -> SheetRow(label, checked = prefs.albumSortId == id, accent = accent, onClick = { scope.launch { prefRepository.setAlbumSortId(id) }; sheet = null }) }
+                        ).forEach { (id, label) -> SheetRow(label, when (id) {
+                            GalleryAlbumSortIds.ALPHABETICAL_ASCENDING, GalleryAlbumSortIds.ALPHABETICAL_DESCENDING -> Icons.Outlined.SortByAlpha
+                            GalleryAlbumSortIds.DATE_CREATED_NEWEST_FIRST, GalleryAlbumSortIds.DATE_CREATED_OLDEST_FIRST -> Icons.Outlined.CalendarToday
+                            GalleryAlbumSortIds.MANUAL -> Icons.Outlined.DragHandle
+                            else -> Icons.Outlined.Update
+                        }, checked = prefs.albumSortId == id, accent = accent, onClick = { scope.launch { prefRepository.setAlbumSortId(id) }; sheet = null }) } }
                         "photo_more" -> {
-                            if (selectedPhotos.size == 1) SheetRow("Rename", onClick = { textInput = photosForPage.firstOrNull { it.id in selectedPhotos }?.displayName.orEmpty(); dialog = "rename_photo"; sheet = null })
-                            SheetRow("Details", onClick = { sheet = "details" })
-                            if (photosForPage.none { it.id in selectedPhotos && it.isTrashed }) SheetRow("Edit Date and Time", onClick = {
+                            SheetGroup(surfaceColor) {
+                            if (selectedPhotos.size == 1) SheetRow("Rename", Icons.Outlined.Edit, onClick = { textInput = photosForPage.firstOrNull { it.id in selectedPhotos }?.displayName.orEmpty(); dialog = "rename_photo"; sheet = null })
+                            SheetRow("Details", Icons.Outlined.Info, chevron = true, onClick = { sheet = "details" })
+                            if (photosForPage.none { it.id in selectedPhotos && it.isTrashed }) SheetRow("Edit Date and Time", Icons.Outlined.EditCalendar, onClick = {
                                 batchItems = photosForPage.filter { it.id in selectedPhotos }
                                 sheet = null
                             })
+                            }
+                            SheetGroup(surfaceColor) {
                             BackupRows(photosForPage.filter { it.id in selectedPhotos && !it.isTrashed }.map { it.path }.toSet()) { paths, excluded ->
                                 changeBackup(paths, excluded)
                                 clearSelection()
                             }
-                            if (selectedPhotos.size == 1) SheetRow("Set as Wallpaper", onClick = { setWallpaper(context, photosForPage.firstOrNull { it.id in selectedPhotos }); sheet = null })
+                            }
+                            SheetGroup(surfaceColor) {
+                            if (selectedPhotos.size == 1) SheetRow("Set as Wallpaper", Icons.Outlined.Wallpaper, onClick = { setWallpaper(context, photosForPage.firstOrNull { it.id in selectedPhotos }); sheet = null })
+                            }
                         }
-                        "details" -> {
+                        "details" -> SheetGroup(surfaceColor) {
                             val selected = photosForPage.filter { it.id in selectedPhotos }
-                            Text("Selected                       ${selected.size} photo${if (selected.size == 1) "" else "s"}", color = muted, modifier = Modifier.padding(vertical = 7.dp))
-                            Text("Total Size                    ${"%.1f".format(Locale.ROOT, selected.sumOf { it.sizeBytes } / 1048576.0)} MB", color = muted, modifier = Modifier.padding(vertical = 7.dp))
+                            SheetInfo("Selected", "${selected.size} photo${if (selected.size == 1) "" else "s"}", muted)
+                            SheetInfo("Total Size", "${"%.1f".format(Locale.ROOT, selected.sumOf { it.sizeBytes } / 1048576.0)} MB", muted)
                         }
                         "album_more" -> {
-                            if (selectedAlbumEntries.size == 1) SheetRow("Add to Home Screen", onClick = {
+                            SheetGroup(surfaceColor) {
+                            if (selectedAlbumEntries.size == 1) SheetRow("Add to Home Screen", Icons.Outlined.AddToHomeScreen, onClick = {
                                 val entry = selectedAlbumEntries.first()
                                 shortcutDraft = ShortcutDraft(entry, entry.name.take(25), entry.photos.firstOrNull())
                                 sheet = null
                             })
+                            }
                             val selectedFolders = selectedAlbumEntries.flatMap { it.folders }.toSet()
                             var linkedBackups by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
                             LaunchedEffect(selectedFolders, photos) {
@@ -1483,7 +1533,8 @@ private fun GalleryApp() {
                                     BackupSync.linked(context).filter { backup -> backup.folders.any { dirs -> dirs.any { it in selectedFolders } } }
                                 }
                             }
-                            if (linkedBackups.isNotEmpty()) SheetRow("Sync Back-Up Now", onClick = {
+                            SheetGroup(surfaceColor) {
+                            if (linkedBackups.isNotEmpty()) SheetRow("Sync Back-Up Now", Icons.Outlined.Sync, onClick = {
                                 syncTargets = linkedBackups
                                 sheet = null
                                 clearSelection()
@@ -1500,7 +1551,7 @@ private fun GalleryApp() {
                                 }
                                 sheet = null
                             }
-                            SheetRow(if (linkedBackups.isEmpty()) "Back-Up as Mzs" else "Back-Up", onClick = {
+                            SheetRow(if (linkedBackups.isEmpty()) "Back-Up as Mzs" else "Back-Up", Icons.Outlined.Backup, chevron = linkedBackups.isNotEmpty(), onClick = {
                                 if (linkedBackups.isEmpty()) newBackup()
                                 else {
                                     manageDirs = selectedFolders
@@ -1509,8 +1560,10 @@ private fun GalleryApp() {
                                     sheet = null
                                 }
                             })
-                            SheetRow("Select All", onClick = { selectedAlbums.clear(); selectedAlbums.addAll(albumEntries.map { it.path }); sheet = null })
-                            SheetRow(if (selectedAlbumEntries.all { entry -> prefs.dockOrder.any { it == entry.id || it in entry.folders } }) "Move to More Albums" else "Pin to Dock", onClick = {
+                            }
+                            SheetGroup(surfaceColor) {
+                            SheetRow("Select All", Icons.Outlined.SelectAll, onClick = { selectedAlbums.clear(); selectedAlbums.addAll(albumEntries.map { it.path }); sheet = null })
+                            SheetRow(if (selectedAlbumEntries.all { entry -> prefs.dockOrder.any { it == entry.id || it in entry.folders } }) "Move to More Albums" else "Pin to Dock", Icons.Outlined.PushPin, onClick = {
                                 val newDock = prefs.dockOrder.toMutableList()
                                 selectedAlbumEntries.forEach { entry ->
                                     if (entry.other) showToast("Albums in Other Albums can’t be pinned")
@@ -1518,62 +1571,88 @@ private fun GalleryApp() {
                                 }
                                 scope.launch { prefRepository.setDockOrder(newDock) }; clearSelection(); sheet = null
                             })
-                            if (selectedAlbumEntries.any { !it.other }) SheetRow("Add to Other Albums", onClick = {
+                            if (selectedAlbumEntries.any { !it.other }) SheetRow("Add to Other Albums", Icons.Outlined.LibraryAdd, onClick = {
                                 val adding = selectedAlbumEntries.filterNot { it.other }
                                 scope.launch { prefRepository.moveToOtherAlbums(adding.map { it.path }, adding.flatMap { it.folders }.toSet()) }
                                 showToast("${adding.size} moved to Other Albums"); clearSelection(); sheet = null
                             })
-                            if (selectedAlbumEntries.any { it.other }) SheetRow("Remove from Other Albums", onClick = {
+                            if (selectedAlbumEntries.any { it.other }) SheetRow("Remove from Other Albums", Icons.Outlined.FolderOff, onClick = {
                                 val removing = selectedAlbumEntries.filter { it.other }
                                 val names = prefs.manuallyAddedOtherAlbumNames.filter { name -> removing.any { it.matchesKey(name) } }.toSet()
                                 scope.launch { prefRepository.removeFromOtherAlbums(names, removing.flatMap { it.folders }) }
                                 showToast("Removed from Other Albums"); clearSelection(); sheet = null
                             })
-                            if (selectedAlbumEntries.any { !prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Show in Photos", onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, true) } }; showToast("Now shown in Photos"); clearSelection(); sheet = null })
-                            if (selectedAlbumEntries.all { prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Hide from Photos", onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, false) } }; showToast("Hidden from Photos"); clearSelection(); sheet = null })
+                            if (selectedAlbumEntries.any { !prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Show in Photos", Icons.Outlined.Visibility, onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, true) } }; showToast("Now shown in Photos"); clearSelection(); sheet = null })
+                            if (selectedAlbumEntries.all { prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Hide from Photos", Icons.Outlined.VisibilityOff, onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, false) } }; showToast("Hidden from Photos"); clearSelection(); sheet = null })
+                            }
                         }
                         "move" -> {
-                            Text("Choose an Album", color = muted, modifier = Modifier.padding(bottom = 8.dp))
-                            albumEntries.forEach { entry -> SheetRow(entry.name, onClick = { pendingDestination = entry; sheet = "move_method" }) }
-                            SheetRow("Create New Album", onClick = { textInput = "New Album"; dialog = "new_album"; sheet = null })
+                            Text("Choose an Album", color = muted, modifier = Modifier.padding(start = 17.dp, bottom = 8.dp))
+                            SheetGroup(surfaceColor) {
+                            albumEntries.forEach { entry -> SheetRow(entry.name, Icons.Outlined.Folder, chevron = true, onClick = { pendingDestination = entry; sheet = "move_method" }) }
+                            }
+                            SheetGroup(surfaceColor) {
+                            SheetRow("Create New Album", Icons.Outlined.CreateNewFolder, onClick = { textInput = "New Album"; dialog = "new_album"; sheet = null })
+                            }
                         }
-                        "move_method" -> {
-                            SheetRow("Copy", onClick = { pendingDestination?.let { to -> startTransfer(photosForPage.filter { it.id in selectedPhotos }, to, true) { clearSelection() } }; sheet = null })
-                            SheetRow("Move", onClick = { pendingDestination?.let { to -> startTransfer(photosForPage.filter { it.id in selectedPhotos }, to, false) { clearSelection() } }; sheet = null })
+                        "move_method" -> SheetGroup(surfaceColor) {
+                            SheetRow("Copy", Icons.Outlined.ContentCopy, onClick = { pendingDestination?.let { to -> startTransfer(photosForPage.filter { it.id in selectedPhotos }, to, true) { clearSelection() } }; sheet = null })
+                            SheetRow("Move", Icons.Outlined.DriveFileMove, onClick = { pendingDestination?.let { to -> startTransfer(photosForPage.filter { it.id in selectedPhotos }, to, false) { clearSelection() } }; sheet = null })
                         }
-                        "create" -> listOf("Collage", "Slideshow", "GIF").forEach { SheetRow(it, onClick = { sheet = null; showToast("Saved to Pictures/Created") }) }
-                        "skipped" -> {
-                            if (skipped.isEmpty()) Text("No skipped folders found.", color = muted, modifier = Modifier.padding(vertical = 8.dp))
+                        "create" -> SheetGroup(surfaceColor) {
+                            listOf("Collage" to Icons.Outlined.Dashboard, "Slideshow" to Icons.Outlined.Slideshow, "GIF" to Icons.Outlined.Gif).forEach { (label, icon) ->
+                                SheetRow(label, icon, onClick = { sheet = null; showToast("Saved to Pictures/Created") })
+                            }
+                        }
+                        "skipped" -> SheetGroup(surfaceColor) {
+                            if (skipped.isEmpty()) Text("No skipped folders found.", color = muted, modifier = Modifier.padding(horizontal = 17.dp, vertical = 12.dp))
                             skipped.take(100).forEach { row ->
-                                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(row.path, modifier = Modifier.weight(1f), color = muted, fontSize = 13.sp)
                                     Text(row.reason, color = muted, fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp))
                                 }
                             }
-                            if (skipped.size > 100) Text("and ${skipped.size - 100} more", color = muted, modifier = Modifier.padding(vertical = 8.dp))
+                            if (skipped.size > 100) Text("and ${skipped.size - 100} more", color = muted, modifier = Modifier.padding(horizontal = 17.dp, vertical = 12.dp))
                         }
                         "peek_more" -> {
                             val held = peek.item
-                            SheetRow("Move/Copy", onClick = {
+                            SheetGroup(surfaceColor) {
+                            SheetRow("Move/Copy", Icons.Outlined.FolderCopy, chevron = true, onClick = {
                                 moveSources = listOfNotNull(held)
                                 moveReturnPage = page; moveFromViewer = selectMode; page = Page.MOVE_COPY; sheet = null; peek.clear()
                             })
-                            SheetRow("Rename", onClick = { textInput = held?.displayName.orEmpty(); dialog = "rename_viewer"; sheet = null })
+                            SheetRow("Rename", Icons.Outlined.Edit, onClick = { textInput = held?.displayName.orEmpty(); dialog = "rename_viewer"; sheet = null })
+                            }
+                            SheetGroup(surfaceColor) {
                             BackupRows(setOfNotNull(held?.takeIf { !it.isTrashed }?.path)) { paths, excluded -> changeBackup(paths, excluded); peek.clear() }
-                            SheetRow("Set as Wallpaper", onClick = { setWallpaper(context, held); sheet = null })
-                            SheetRow("Google Lens", onClick = { openLens(context, held, ::showToast); sheet = null })
+                            }
+                            SheetGroup(surfaceColor) {
+                            SheetRow("Set as Wallpaper", Icons.Outlined.Wallpaper, onClick = { setWallpaper(context, held); sheet = null })
+                            SheetRow("Google Lens", Icons.Outlined.CenterFocusWeak, onClick = { openLens(context, held, ::showToast); sheet = null })
+                            }
                         }
                         "viewer_more" -> {
-                            SheetRow("Move/Copy", onClick = {
+                            SheetGroup(surfaceColor) {
+                            SheetRow("Move/Copy", Icons.Outlined.FolderCopy, chevron = true, onClick = {
                                 moveSources = listOfNotNull(viewerItems.getOrNull(viewerIndex))
                                 moveReturnPage = page; moveFromViewer = true; page = Page.MOVE_COPY; sheet = null
                             })
-                            SheetRow("Rename", onClick = { textInput = viewerItems.getOrNull(viewerIndex)?.displayName.orEmpty(); dialog = "rename_viewer"; sheet = null })
+                            SheetRow("Rename", Icons.Outlined.Edit, onClick = { textInput = viewerItems.getOrNull(viewerIndex)?.displayName.orEmpty(); dialog = "rename_viewer"; sheet = null })
+                            }
+                            SheetGroup(surfaceColor) {
                             BackupRows(setOfNotNull(viewerItems.getOrNull(viewerIndex)?.takeIf { !it.isTrashed }?.path)) { paths, excluded -> changeBackup(paths, excluded) }
-                            SheetRow("Set as Wallpaper", onClick = { setWallpaper(context, viewerItems.getOrNull(viewerIndex)); sheet = null })
-                            SheetRow("Google Lens", onClick = { openLens(context, viewerItems.getOrNull(viewerIndex), ::showToast); sheet = null })
+                            }
+                            SheetGroup(surfaceColor) {
+                            SheetRow("Set as Wallpaper", Icons.Outlined.Wallpaper, onClick = { setWallpaper(context, viewerItems.getOrNull(viewerIndex)); sheet = null })
+                            SheetRow("Google Lens", Icons.Outlined.CenterFocusWeak, onClick = { openLens(context, viewerItems.getOrNull(viewerIndex), ::showToast); sheet = null })
+                            }
                         }
                     }
+                }
+                if (sheetScroll.value > 0) Box(
+                    Modifier.fillMaxWidth().height(20.dp)
+                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(surfaceColor, surfaceColor.copy(alpha = 0f)))),
+                )
                 }
             }
         }
@@ -3319,8 +3398,6 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
         }
         Divider(color = line)
         SettingsSection("Library", accent)
-        SettingsRow("Restore App Data", textColor, muted, "Temporary: from the file in Download") { com.mygallery.offline.ui.AppDataRestoreButton() }
-        Divider(color = line)
         val settingsContext = LocalContext.current
         val opener = remember { android.content.ComponentName(settingsContext, com.mygallery.offline.ui.BackupViewActivity::class.java) }
         var opensMzs by remember {
@@ -3352,8 +3429,8 @@ private fun SettingsScreen(prefs: GalleryPrefs, skipped: List<com.mygallery.offl
 private fun BackupRows(paths: Set<String>, onChange: (Set<String>, Boolean) -> Unit) {
     val context = LocalContext.current
     val (stored, takenOut) = remember(paths) { BackupSync.tracked(context, paths) }
-    if (stored) SheetRow("Remove from Back-Up", onClick = { onChange(paths, true) })
-    if (takenOut) SheetRow("Add Back to Back-Up", onClick = { onChange(paths, false) })
+    if (stored) SheetRow("Remove from Back-Up", Icons.Outlined.CloudOff, tint = MaterialTheme.colorScheme.error, onClick = { onChange(paths, true) })
+    if (takenOut) SheetRow("Add Back to Back-Up", Icons.Outlined.CloudUpload, onClick = { onChange(paths, false) })
 }
 
 @Composable
@@ -3370,14 +3447,6 @@ private fun SettingsRow(title: String, textColor: Color, muted: Color, subtitle:
 @Composable
 private fun ChoiceChip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     Text(label, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (selected) accent else MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick).padding(horizontal = 9.dp, vertical = 7.dp), color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
-}
-
-@Composable
-private fun SheetRow(label: String, checked: Boolean = false, accent: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-        if (checked) Icon(Icons.Outlined.Check, null, tint = accent)
-    }
 }
 
 /** Frame decoded with BitmapFactory only, so large GIF/WebP files never start an animation or decode every frame. */

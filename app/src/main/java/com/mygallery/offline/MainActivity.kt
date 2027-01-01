@@ -40,6 +40,7 @@ import com.mygallery.offline.ui.SheetInfo
 import com.mygallery.offline.ui.SheetRow
 import com.mygallery.offline.ui.SheetShape
 import com.mygallery.offline.ui.fadeTop
+import com.mygallery.offline.ui.trackDrag
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Search
@@ -1481,11 +1482,12 @@ private fun GalleryApp() {
             ) {
                 // a new menu starts at its top
                 LaunchedEffect(sheet) { sheetScroll.scrollTo(0) }
+                var dragging by remember { mutableStateOf(false) }
                 Column(
-                    Modifier.fillMaxWidth().clip(SheetShape).glassBackdrop(glass, surfaceColor).navigationBarsPadding(),
+                    Modifier.fillMaxWidth().clip(SheetShape).glassBackdrop(glass, surfaceColor).trackDrag { dragging = it }.navigationBarsPadding(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                SheetHandle(accent)
+                SheetHandle(accent, surfaceColor, moving = dragging || sheetScroll.isScrollInProgress)
                 Column(Modifier.fillMaxWidth().heightIn(max = sheetMax).fadeTop(sheetScroll).verticalScroll(sheetScroll).padding(horizontal = 17.dp).padding(bottom = 7.dp)) {
                     SheetGroup(surfaceColor) {
                         SheetRow("Close", Icons.Outlined.Close, onClick = { scope.launch { sheetState.hide() }.invokeOnCompletion { sheet = null } })

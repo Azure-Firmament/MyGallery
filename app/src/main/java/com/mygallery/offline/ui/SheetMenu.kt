@@ -1,5 +1,14 @@
 package com.mygallery.offline.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
@@ -45,10 +54,31 @@ import kotlin.math.roundToInt
 /** Corner of the sheet itself. */
 val SheetShape = RoundedCornerShape(topStart = 41.dp, topEnd = 41.dp)
 
-/** The bar at the top of the sheet, in the accent colour. */
+/** The drag bar: in the accent colour at rest, shorter and grey while the menu is moving. */
 @Composable
-fun SheetHandle(accent: Color) {
-    Box(Modifier.padding(top = 9.dp, bottom = 12.dp).width(62.dp).height(4.dp).clip(RoundedCornerShape(50)).background(accent))
+fun SheetHandle(accent: Color, surface: Color, moving: Boolean) {
+    val grey = if (surface.luminance() > 0.5f) Color(0xFF555555) else Color(0xFFAAAAAA)
+    val width by animateDpAsState(if (moving) 54.dp else 62.dp, tween(150), label = "handleWidth")
+    val colour by animateColorAsState(if (moving) grey else accent, tween(150), label = "handleColour")
+    Box(Modifier.padding(top = 9.dp, bottom = 12.dp).width(width).height(4.dp).clip(RoundedCornerShape(50)).background(colour))
+}
+
+/** Reports whether a finger is dragging anywhere on the sheet, without taking the gesture from it. */
+fun Modifier.trackDrag(onDrag: (Boolean) -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        // added up step by step: the sheet moves with the finger, so its own positions barely change
+        var travelled = 0f
+        try {
+            do {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                travelled += change.positionChangeIgnoreConsumed().getDistance()
+                if (travelled > viewConfiguration.touchSlop / 2f) onDrag(true)
+            } while (change.pressed)
+        } finally {
+            onDrag(false)
+        }
+    }
 }
 
 /** A rounded card of rows. A card with no rows takes no space, gap included. */
@@ -64,7 +94,7 @@ fun SheetGroup(surface: Color, content: @Composable ColumnScope.() -> Unit) {
             }
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(card.copy(alpha = 0.68f)),
+            .background(card),
         content = content,
     )
 }

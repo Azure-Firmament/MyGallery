@@ -12,8 +12,8 @@ android {
         applicationId = "com.azure.gallery"
         minSdk = 26
         targetSdk = 35
-        versionCode = 413201
-        versionName = "1.0.41.32.01"
+        versionCode = 413202
+        versionName = "1.0.41.32.02"
         // the text model is large; the phone is 64-bit ARM
         ndk { abiFilters += "arm64-v8a" }
     }

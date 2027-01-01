@@ -98,13 +98,13 @@ private fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.(
 
 /** The faint fill and rim of everything that sits on the glass. */
 @Composable
-private fun Modifier.frosted(shape: RoundedCornerShape, strength: Float = 0.07f): Modifier {
+internal fun Modifier.frosted(shape: RoundedCornerShape, strength: Float = 0.07f): Modifier {
     val ink = LocalContentColor.current
     return clip(shape).background(ink.copy(alpha = strength)).border(1.dp, ink.copy(alpha = 0.12f), shape)
 }
 
 @Composable
-private fun SheetButton(label: String, modifier: Modifier, icon: ImageVector? = null, filled: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun SheetButton(label: String, modifier: Modifier, icon: ImageVector? = null, filled: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val ink = when {
         !filled -> LocalContentColor.current
@@ -317,5 +317,33 @@ private fun Wheel(count: Int, selected: Int, modifier: Modifier, loop: Boolean =
                 Text(text(row % count), color = LocalContentColor.current.copy(alpha = if (row == centre) 1f else 0.4f), fontSize = 20.sp, maxLines = 1)
             }
         }
+    }
+}
+
+/** One row of a [ChoiceSheet]. */
+class Choice(val title: String, val description: String, val icon: ImageVector, val onClick: () -> Unit)
+
+/** A few ways to go on, each with a line saying what it does, and Cancel underneath. */
+@Composable
+fun ChoiceSheet(title: String, choices: List<Choice>, onCancel: () -> Unit) {
+    GlassSheet(onCancel) {
+        val ink = LocalContentColor.current
+        val accent = MaterialTheme.colorScheme.primary
+        Text(title, color = accent, fontSize = 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 22.dp))
+        choices.forEach { choice ->
+            Row(
+                Modifier.padding(bottom = 12.dp).fillMaxWidth().frosted(Card).clickable(onClick = choice.onClick)
+                    .heightIn(min = 72.dp).padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(choice.icon, null, tint = accent, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(18.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(choice.title, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                    Text(choice.description, color = ink.copy(alpha = 0.65f), fontSize = 13.sp)
+                }
+            }
+        }
+        SheetButton("Cancel", Modifier.padding(top = 10.dp).fillMaxWidth(), onClick = onCancel)
     }
 }

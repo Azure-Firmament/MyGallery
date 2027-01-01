@@ -1,5 +1,7 @@
 package com.mygallery.offline.ui
 
+import androidx.compose.material.icons.outlined.SettingsBackupRestore
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,25 +40,17 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-/** The "Add album" floating window. */
+/** The "Add album" choices. */
 @Composable
-fun AddAlbumChoice(colors: BackupColors, onNew: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
-    Box(
-        Modifier.fillMaxSize().background(Color(0x80000000)).pointerInput(Unit) { detectTapGestures { onCancel() } },
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            Modifier.navigationBarsPadding().padding(start = 32.dp, end = 32.dp, bottom = 51.dp).widthIn(max = 347.dp).fillMaxWidth()
-                .clip(RoundedCornerShape(46.dp)).background(colors.surface).pointerInput(Unit) { detectTapGestures { } }
-                .padding(vertical = 24.dp),
-        ) {
-            listOf("New Album" to onNew, "From Back-Up" to onRestore, "Cancel" to onCancel).forEach { (label, action) ->
-                Box(Modifier.fillMaxWidth().height(60.dp).clickable(onClick = action), contentAlignment = Alignment.Center) {
-                    Text(label, color = colors.accent, fontSize = 18.sp)
-                }
-            }
-        }
-    }
+fun AddAlbumChoice(onNew: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
+    ChoiceSheet(
+        "Add Album",
+        listOf(
+            Choice("New Album", "Create an empty album", Icons.Outlined.CreateNewFolder, onNew),
+            Choice("From Back-Up", "Restore albums from a back-up file", Icons.Outlined.SettingsBackupRestore, onRestore),
+        ),
+        onCancel,
+    )
 }
 
 private class RestoreDraft {

@@ -537,5 +537,5 @@ internal fun TextScreen(
         }
         }
     }
-    if (wheel) ColourDialog(Color.White, accent, { wheel = false }) { paintWith(it.toArgb()); wheel = false }
+    if (wheel) ColourDialog(Color.White, accent, { wheel = false }, onEyedrop = { wheel = false; picking = true }) { paintWith(it.toArgb()); wheel = false }
 }

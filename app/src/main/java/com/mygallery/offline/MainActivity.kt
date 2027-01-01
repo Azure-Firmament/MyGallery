@@ -1772,86 +1772,33 @@ private fun GalleryApp() {
         )
         if (dialog != null) {
             when (dialog) {
-                "rename_photo", "rename_viewer", "rename_album", "new_album" -> com.mygallery.offline.ui.NameDialog(
-                    title = when (dialog) { "rename_album" -> "Rename Album"; "new_album" -> "New Album"; else -> "Rename" },
-                    value = textInput, onValueChange = { textInput = it },
-                    surface = surfaceColor, textColor = textColor, accent = accent,
-                    onCancel = { dialog = null },
-                    onOk = {
-                        val type = dialog
+                "move_method" -> {
+                    fun transfer(copying: Boolean) {
+                        val destination = pendingDestination ?: return
                         dialog = null
-                        when (type) {
-                            "rename_album" -> scope.launch {
-                                val selected = selectedAlbumEntries.singleOrNull()
-                                if (selected == null) return@launch
-                                runCatching { repository.renameAlbum(selected.path, textInput) }
-                                    .onSuccess { renamed -> runCatching { BackupSync.folderRenamed(context, selected.path, renamed) }; clearSelection(); doRefresh(); showToast("Renamed") }
-                                    .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
+                        val sources = moveSources.toList()
+                        // the picker closes at once; the progress screen covers the app until done
+                        page = moveReturnPage
+                        startTransfer(sources, destination, copying) {
+                            val sourceIds = sources.map { it.id }.toSet()
+                            if (!copying && moveFromViewer) {
+                                val remaining = viewerItems.filterNot { it.id in sourceIds }
+                                viewerItems = remaining
+                                if (remaining.isEmpty()) viewerInfo = false else viewerIndex = viewerIndex.coerceAtMost(remaining.lastIndex)
                             }
-                            "new_album" -> scope.launch {
-                                val root = File(Environment.getExternalStorageDirectory(), "Pictures")
-                                try {
-                                    val path = repository.createAlbum(root.absolutePath, textInput)
-                                    doRefresh()
-                                    if (page == Page.MOVE_COPY) {
-                                        pendingDestination = AlbumEntry("new:$path", textInput.trim(), path, emptyList())
-                                        dialog = "move_method"
-                                    } else showToast("Album created")
-                                } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (failure: Exception) { showToast(failure.message ?: "Could not create album") }
-                            }
-                            else -> scope.launch {
-                                val item = if (type == "rename_viewer") peek.item ?: viewerItems.getOrNull(viewerIndex) else photosForPage.firstOrNull { it.id in selectedPhotos }
-                                if (item != null) runCatching { repository.renamePhoto(item, textInput) }
-                                    .onSuccess {
-                                        viewerItems = emptyList()
-                                        if (type == "rename_viewer" && selectMode) selectedPhotos.remove(item.id) else clearSelection()
-                                        doRefresh(); showToast("Renamed")
-                                    }
-                                    .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
-                            }
-                        }
-                    },
-                )
-                "move_method" -> Dialog(onDismissRequest = { dialog = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-                    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { dialog = null }, contentAlignment = Alignment.BottomCenter) {
-                    Surface(
-                        modifier = Modifier.padding(start = 32.2.dp, end = 32.2.dp, bottom = 51.4.dp).widthIn(max = 347.5.dp).fillMaxWidth().height(298.dp).pointerInput(Unit) { detectTapGestures { } },
-                        shape = RoundedCornerShape(46.dp),
-                        color = surfaceColor,
-                        tonalElevation = 0.dp,
-                    ) {
-                        Box(Modifier.fillMaxSize()) {
-                            Text("Select a Method to Add", modifier = Modifier.align(Alignment.TopCenter).padding(top = 44.dp), color = accent, fontSize = 18.sp, textAlign = TextAlign.Center)
-                            listOf("Copy", "Move", "Cancel").forEachIndexed { index, label ->
-                                val top = listOf(104.5f, 164.1f, 224.6f)[index]
-                                Box(Modifier.fillMaxWidth().height(60.dp).offset(y = top.dp).clickable {
-                                    if (label == "Cancel") { dialog = null; return@clickable }
-                                    val destination = pendingDestination ?: return@clickable
-                                    val copying = label == "Copy"
-                                    dialog = null
-                                    val sources = moveSources.toList()
-                                    // the picker closes at once; the progress screen covers the app until done
-                                    page = moveReturnPage
-                                    startTransfer(sources, destination, copying) {
-                                        val sourceIds = sources.map { it.id }.toSet()
-                                        if (!copying && moveFromViewer) {
-                                            val remaining = viewerItems.filterNot { it.id in sourceIds }
-                                            viewerItems = remaining
-                                            if (remaining.isEmpty()) viewerInfo = false else viewerIndex = viewerIndex.coerceAtMost(remaining.lastIndex)
-                                        }
-                                        if (!moveFromViewer || !selectMode) clearSelection() else if (!copying) sourceIds.forEach { selectedPhotos.remove(it) }
-                                    }
-                                }, contentAlignment = Alignment.Center) {
-                                    Text(label, color = accent, fontSize = 18.sp, textAlign = TextAlign.Center)
-                                }
-                            }
+                            if (!moveFromViewer || !selectMode) clearSelection() else if (!copying) sourceIds.forEach { selectedPhotos.remove(it) }
                         }
                     }
-                    }
+                    com.mygallery.offline.ui.ChoiceSheet(
+                        "Select a Method to Add",
+                        listOf(
+                            com.mygallery.offline.ui.Choice("Copy to Album", "Create a copy while keeping the original", Icons.Outlined.ContentCopy) { transfer(true) },
+                            com.mygallery.offline.ui.Choice("Move to Album", "Move items out of the current album", Icons.Outlined.DriveFileMove) { transfer(false) },
+                        ),
+                        onCancel = { dialog = null },
+                    )
                 }
                 "add_album" -> com.mygallery.offline.ui.AddAlbumChoice(
-                    BackupColors(bg, surfaceColor, textColor, muted, accent, line),
                     onNew = { textInput = "New Album"; dialog = "new_album" },
                     onRestore = { dialog = null; restoring = true },
                     onCancel = { dialog = null },
@@ -2003,6 +1950,48 @@ private fun GalleryApp() {
         if (animationJobs.isNotEmpty()) animationFirstFrame?.let { DeleteAnimationHost(animationJobs, it, targetPulse) }
         if (dropGlow > 0) Box(Modifier.fillMaxSize().background(Color(0xFF2962FF).copy(alpha = if (dropGlow == 2) .56f else .32f)))
         }
+        // outside the page's Box, so the page blurs behind the box and the box stays sharp
+        if (dialog == "rename_photo" || dialog == "rename_viewer" || dialog == "rename_album" || dialog == "new_album") com.mygallery.offline.ui.NameDialog(
+            title = when (dialog) { "rename_album" -> "Rename Album"; "new_album" -> "New Album"; else -> "Rename" },
+            value = textInput, onValueChange = { textInput = it },
+            surface = surfaceColor, textColor = textColor, accent = accent,
+            onCancel = { dialog = null },
+            onOk = {
+                val type = dialog
+                dialog = null
+                when (type) {
+                    "rename_album" -> scope.launch {
+                        val selected = selectedAlbumEntries.singleOrNull()
+                        if (selected == null) return@launch
+                        runCatching { repository.renameAlbum(selected.path, textInput) }
+                            .onSuccess { renamed -> runCatching { BackupSync.folderRenamed(context, selected.path, renamed) }; clearSelection(); doRefresh(); showToast("Renamed") }
+                            .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
+                    }
+                    "new_album" -> scope.launch {
+                        val root = File(Environment.getExternalStorageDirectory(), "Pictures")
+                        try {
+                            val path = repository.createAlbum(root.absolutePath, textInput)
+                            doRefresh()
+                            if (page == Page.MOVE_COPY) {
+                                pendingDestination = AlbumEntry("new:$path", textInput.trim(), path, emptyList())
+                                dialog = "move_method"
+                            } else showToast("Album created")
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) { showToast(failure.message ?: "Could not create album") }
+                    }
+                    else -> scope.launch {
+                        val item = if (type == "rename_viewer") peek.item ?: viewerItems.getOrNull(viewerIndex) else photosForPage.firstOrNull { it.id in selectedPhotos }
+                        if (item != null) runCatching { repository.renamePhoto(item, textInput) }
+                            .onSuccess {
+                                viewerItems = emptyList()
+                                if (type == "rename_viewer" && selectMode) selectedPhotos.remove(item.id) else clearSelection()
+                                doRefresh(); showToast("Renamed")
+                            }
+                            .onFailure { if (it is CancellationException) throw it; showToast(it.message ?: "Rename failed") }
+                    }
+                }
+            },
+        )
     }
 }
 

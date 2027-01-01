@@ -272,55 +272,5 @@ internal fun DoodleScreen(
             }
         }
     }
-    if (wheel) ColourDialog(color, accent, { wheel = false }) { color = it; wheel = false }
-}
-
-@Composable
-internal fun ColourDialog(start: Color, accent: Color, onDismiss: () -> Unit, onPick: (Color) -> Unit) {
-    val hsv = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(start.toArgb(), it) } }
-    var picked by remember { mutableStateOf(start) }
-    var hex by remember { mutableStateOf("%06X".format(start.toArgb() and 0xFFFFFF)) }
-    fun show(c: Color) {
-        picked = c
-        hex = "%06X".format(c.toArgb() and 0xFFFFFF)
-    }
-    Dialog(onDismissRequest = onDismiss) {
-        BlurWhileShown()
-        Column(Modifier.background(Color(0xFF262626), RoundedCornerShape(24.dp)).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Canvas(Modifier.size(220.dp).pointerInput(Unit) {
-                awaitEachGesture {
-                    var change = awaitFirstDown()
-                    while (change.pressed) {
-                        val dx = change.position.x - size.width / 2f
-                        val dy = change.position.y - size.height / 2f
-                        hsv[0] = ((Math.toDegrees(atan2(dy, dx).toDouble()) + 360) % 360).toFloat()
-                        hsv[1] = min(1f, hypot(dx, dy) / (size.width / 2f))
-                        hsv[2] = 1f
-                        show(Color(android.graphics.Color.HSVToColor(hsv)))
-                        change.consume()
-                        change = awaitPointerEvent().changes.first()
-                    }
-                }
-            }) {
-                drawCircle(Brush.sweepGradient(listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)))
-                drawCircle(Brush.radialGradient(listOf(Color.White, Color.Transparent)))
-            }
-            Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(36.dp).background(picked, CircleShape))
-                Text("  #", color = Color.White)
-                BasicTextField(
-                    value = hex,
-                    onValueChange = { typed ->
-                        hex = typed.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
-                        if (hex.length == 6) picked = Color(0xFF000000 or hex.toLong(16))
-                    },
-                    singleLine = true,
-                    textStyle = TextStyle(color = Color.White),
-                    cursorBrush = SolidColor(accent),
-                    modifier = Modifier.width(90.dp),
-                )
-                TextButton(onClick = { onPick(picked) }) { Text("OK", color = accent) }
-            }
-        }
-    }
+    if (wheel) ColourDialog(color, accent, { wheel = false }, onEyedrop = { wheel = false; picking = true }) { color = it; wheel = false }
 }

@@ -1,14 +1,18 @@
 package com.mygallery.offline.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.FolderOpen
 import android.content.Context
 import android.content.Intent
 import android.os.Environment
 import android.provider.DocumentsContract
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,31 +28,57 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** More > Back-up for albums already backed up. [albumDirs] are the selected albums' folders. */
+enum class ManageAction { EDIT, REMOVE, STOP }
+
+/** An option picked in the Back-Up sheet. [draft] is filled in for [ManageAction.EDIT]. */
+class ManageRequest(val backup: LinkedBackup, val action: ManageAction, val draft: BackupDraft? = null)
+
+/** The options of one back-up, as rows for a card in the menu sheet. */
+@Composable
+fun BackupOptionRows(
+    backup: LinkedBackup,
+    toast: (String) -> Unit,
+    onRequest: (ManageRequest) -> Unit,
+    onNew: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val unlock = rememberScreenLock("Edit Back-Up")
+    val multi = remember(backup) { runCatching { BackupEdit.folderNames(context, backup.file).size > 1 }.getOrDefault(false) }
+    SheetRow("Edit Back-Up", Icons.Outlined.Edit, onClick = {
+        unlock {
+            runCatching { BackupDraft(backup.file.nameWithoutExtension, BackupEdit.folderNames(context, backup.file), true) }
+                .onSuccess { onRequest(ManageRequest(backup, ManageAction.EDIT, it)) }
+                .onFailure { toast(it.message ?: "Couldn't open this back-up"); onClose() }
+        }
+    })
+    if (multi) SheetRow("Remove from Back-Up", Icons.Outlined.CloudOff, tint = MaterialTheme.colorScheme.error, onClick = { onRequest(ManageRequest(backup, ManageAction.REMOVE)) })
+    SheetRow("Stop Back-Up", Icons.Outlined.StopCircle, onClick = { onRequest(ManageRequest(backup, ManageAction.STOP)) })
+    SheetRow("New Back-Up", Icons.Outlined.AddCircleOutline, onClick = onNew)
+    SheetRow("Find Back-Up", Icons.Outlined.FolderOpen, onClick = { showInFiles(context, backup.file, toast); onClose() })
+}
+
+/** Carries out what was picked in the Back-Up sheet. [albumDirs] are the selected albums' folders. */
 @Composable
 fun ManageBackup(
-    targets: List<LinkedBackup>,
+    request: ManageRequest?,
     albumDirs: Set<String>,
     colors: BackupColors,
     toast: (String) -> Unit,
-    onNew: () -> Unit,
     current: suspend (LinkedBackup) -> SyncInput, onRemoved: (LinkedBackup, Boolean) -> Unit, onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var chosen by remember(targets) { mutableStateOf(targets.singleOrNull()) }
-    var draft by remember(targets) { mutableStateOf<BackupDraft?>(null) }
-    var stopping by remember(targets) { mutableStateOf(false) }
-    var removing by remember(targets) { mutableStateOf(false) }
-    var asking by remember(targets) { mutableStateOf(false) }
+    var draft by remember(request) { mutableStateOf(request?.draft) }
+    val removing = request?.action == ManageAction.REMOVE
+    var asking by remember(request) { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
-    val unlock = rememberScreenLock("Edit Back-Up")
-    if (targets.isEmpty()) return
-    val backup = chosen
+    if (request == null) return
+    val backup = request.backup
     val editing = draft
 
-    if (editing != null && backup != null) {
+    if (editing != null) {
         BackupSetupScreen(editing, null, colors, onClose) {
             if (job?.isActive != true) job = scope.launch {
                 progress = 0 to 0
@@ -67,7 +97,7 @@ fun ManageBackup(
                 }
             }
         }
-    } else if (backup != null && (removing || asking)) {
+    } else if (removing || asking) {
         fun take(stop: Boolean) {
             scope.launch {
                 try {
@@ -104,33 +134,7 @@ fun ManageBackup(
             },
             dismissButton = { DialogButton("Cancel", cancel = true, onClick = onClose) },
         )
-    } else if (backup == null) BlurredAlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Which Back-Up?") },
-        text = { Column { targets.forEach { Text(it.file.name, Modifier.fillMaxWidth().clickable { chosen = it }.padding(vertical = 12.dp)) } } },
-        confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
-    ) else if (!stopping) BlurredAlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(backup.file.name) },
-        text = {
-            val multi = remember(backup) { runCatching { BackupEdit.folderNames(context, backup.file).size > 1 }.getOrDefault(false) }
-            Column {
-                listOfNotNull<Pair<String, () -> Unit>>(
-                    "Edit Back-Up" to {
-                        unlock {
-                            runCatching { BackupDraft(backup.file.nameWithoutExtension, BackupEdit.folderNames(context, backup.file), true) }
-                                .onSuccess { draft = it }.onFailure { toast(it.message ?: "Couldn't open this back-up"); onClose() }
-                        }
-                    },
-                    if (multi) "Remove from Back-Up" to { removing = true } else null,
-                    "Stop Back-Up" to { stopping = true },
-                    "New Back-Up" to onNew,
-                    "Find Back-Up" to { showInFiles(context, backup.file, toast); onClose() },
-                ).forEach { (label, action) -> Text(label, Modifier.fillMaxWidth().clickable(onClick = action).padding(vertical = 14.dp)) }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
-    ) else {
+    } else {
         val several = backup.folders.size > 1 && backup.folders.any { dirs -> dirs.none { it in albumDirs } }
         fun stop(dirs: Set<String>?) {
             runCatching { BackupEdit.stop(context, backup.file, dirs) }

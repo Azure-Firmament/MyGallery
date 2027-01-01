@@ -36,7 +36,7 @@ fun SyncFlow(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var chosen by remember(targets) { mutableStateOf(targets.singleOrNull()) }
+    val chosen = targets.firstOrNull()
     var missing by remember(targets) { mutableStateOf(false) }
     var locating by remember(targets) { mutableStateOf(false) }
     var plan by remember(targets) { mutableStateOf<SyncPlan?>(null) }
@@ -93,16 +93,6 @@ fun SyncFlow(
     LaunchedEffect(chosen) { chosen?.let { prepare(it, false) } }
 
     val backup = chosen
-    if (backup == null && targets.isNotEmpty()) BlurredAlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Which Back-Up?") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                targets.forEach { Text(it.file.name, Modifier.fillMaxWidth().clickable { chosen = it }.padding(vertical = 12.dp)) }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
-    )
     if (backup != null && missing && !locating) WarningDialog(
         onDismissRequest = onClose,
         title = { Text("Back-Up File Not Found") },

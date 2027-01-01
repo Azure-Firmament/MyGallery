@@ -1,5 +1,7 @@
 package com.mygallery.offline.ui
 
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -158,3 +160,17 @@ fun Modifier.fadeTop(scroll: ScrollState): Modifier =
                 )
             }
         }
+
+/** Top of a sheet opened from another sheet: back arrow and the name of what was tapped. */
+@Composable
+fun SheetHeader(title: String, onBack: () -> Unit) {
+    val content = LocalContentColor.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onBack).heightIn(min = 47.dp).padding(start = 34.dp, end = 34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.ChevronLeft, "Back", tint = content.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(title, color = content.copy(alpha = 0.85f), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}

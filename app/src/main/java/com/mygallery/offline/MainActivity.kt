@@ -5,6 +5,9 @@
 
 package com.mygallery.offline
 
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
+import com.mygallery.offline.ui.SheetHeader
+import androidx.compose.ui.layout.onSizeChanged
 import com.mygallery.offline.ui.DialogButton
 import com.mygallery.offline.ui.WarningDialog
 import com.mygallery.offline.ui.glassBackdrop
@@ -575,7 +578,10 @@ private fun GalleryApp() {
     var backupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var restoring by remember { mutableStateOf(false) }
     var syncTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
-    var manageTargets by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
+    var manageRequest by remember { mutableStateOf<com.mygallery.offline.ui.ManageRequest?>(null) }
+    // for the sheets opened from More on albums
+    var sheetBackups by remember { mutableStateOf<List<LinkedBackup>>(emptyList()) }
+    var sheetBackup by remember { mutableStateOf<LinkedBackup?>(null) }
     var manageDirs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var stopAfterSync by remember { mutableStateOf<Pair<java.io.File, Set<String>>?>(null) }
     var startNewBackup by remember { mutableStateOf<() -> Unit>({}) }
@@ -1483,13 +1489,43 @@ private fun GalleryApp() {
                 // a new menu starts at its top
                 LaunchedEffect(sheet) { sheetScroll.scrollTo(0) }
                 var dragging by remember { mutableStateOf(false) }
+                // the menu this one was opened from; null for a menu opened from the page
+                val parent = when (sheet) {
+                    "details" -> "photo_more"
+                    "move_method" -> "move"
+                    "backup_pick", "sync_pick" -> "album_more"
+                    "backup_options" -> if (sheetBackups.size > 1) "backup_pick" else "album_more"
+                    else -> null
+                }
+                var rootHeight by remember { mutableStateOf(0) }
+                // the sheet is its own window, so back has to be caught there
+                androidx.compose.ui.platform.LocalView.current.findViewTreeOnBackPressedDispatcherOwner()?.let { owner ->
+                    CompositionLocalProvider(androidx.activity.compose.LocalOnBackPressedDispatcherOwner provides owner) {
+                        BackHandler(enabled = parent != null) { if (parent != null) sheet = parent }
+                    }
+                }
                 Column(
                     Modifier.fillMaxWidth().clip(SheetShape).glassBackdrop(glass, surfaceColor).trackDrag { dragging = it }.navigationBarsPadding(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                 SheetHandle(accent, surfaceColor, moving = dragging || sheetScroll.isScrollInProgress)
-                Column(Modifier.fillMaxWidth().heightIn(max = sheetMax).fadeTop(sheetScroll).verticalScroll(sheetScroll).padding(horizontal = 17.dp).padding(bottom = 7.dp)) {
-                    SheetGroup(surfaceColor) {
+                // a menu opened from another keeps that one's height
+                val frame = if (parent != null && rootHeight > 0) Modifier.height(with(LocalDensity.current) { rootHeight.toDp() })
+                else Modifier.heightIn(max = sheetMax).onSizeChanged { if (parent == null) rootHeight = it.height }
+                Column(Modifier.fillMaxWidth().then(frame)) {
+                if (parent != null) SheetHeader(
+                    when (sheet) {
+                        "details" -> "Details"
+                        "move_method" -> pendingDestination?.name.orEmpty()
+                        "sync_pick" -> "Sync Back-Up Now"
+                        "backup_options" -> if (sheetBackups.size > 1) sheetBackup?.file?.name.orEmpty() else "Back-Up"
+                        else -> "Back-Up"
+                    },
+                    onBack = { sheet = parent },
+                )
+                if (parent != null) Spacer(Modifier.height(17.dp))
+                Column(Modifier.fillMaxWidth().weight(1f, fill = parent != null).fadeTop(sheetScroll).verticalScroll(sheetScroll).padding(horizontal = 17.dp).padding(bottom = 7.dp)) {
+                    if (parent == null) SheetGroup(surfaceColor) {
                         SheetRow("Close", Icons.Outlined.Close, onClick = { scope.launch { sheetState.hide() }.invokeOnCompletion { sheet = null } })
                     }
                     when (sheet) {
@@ -1548,10 +1584,15 @@ private fun GalleryApp() {
                                 }
                             }
                             SheetGroup(surfaceColor) {
-                            if (linkedBackups.isNotEmpty()) SheetRow("Sync Back-Up Now", Icons.Outlined.Sync, onClick = {
-                                syncTargets = linkedBackups
-                                sheet = null
-                                clearSelection()
+                            if (linkedBackups.isNotEmpty()) SheetRow("Sync Back-Up Now", Icons.Outlined.Sync, chevron = linkedBackups.size > 1, onClick = {
+                                if (linkedBackups.size > 1) {
+                                    sheetBackups = linkedBackups
+                                    sheet = "sync_pick"
+                                } else {
+                                    syncTargets = linkedBackups
+                                    sheet = null
+                                    clearSelection()
+                                }
                             })
                             fun newBackup() {
                                 val chosen = selectedAlbumEntries.filter { it.photos.isNotEmpty() }
@@ -1569,9 +1610,10 @@ private fun GalleryApp() {
                                 if (linkedBackups.isEmpty()) newBackup()
                                 else {
                                     manageDirs = selectedFolders
-                                    manageTargets = linkedBackups
+                                    sheetBackups = linkedBackups
+                                    sheetBackup = linkedBackups.singleOrNull()
                                     startNewBackup = { newBackup() }
-                                    sheet = null
+                                    sheet = if (linkedBackups.size > 1) "backup_pick" else "backup_options"
                                 }
                             })
                             }
@@ -1598,6 +1640,35 @@ private fun GalleryApp() {
                             })
                             if (selectedAlbumEntries.any { !prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Show in Photos", Icons.Outlined.Visibility, onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, true) } }; showToast("Now shown in Photos"); clearSelection(); sheet = null })
                             if (selectedAlbumEntries.all { prefs.isAlbumShownInPhotos(it.id) }) SheetRow("Hide from Photos", Icons.Outlined.VisibilityOff, onClick = { scope.launch { selectedAlbumEntries.forEach { prefRepository.setAlbumShowInPhotos(it.id, false) } }; showToast("Hidden from Photos"); clearSelection(); sheet = null })
+                            }
+                        }
+                        "backup_pick", "sync_pick" -> {
+                            Text("Which Back-Up?", color = muted, modifier = Modifier.padding(start = 17.dp, bottom = 8.dp))
+                            SheetGroup(surfaceColor) {
+                                val syncing = sheet == "sync_pick"
+                                sheetBackups.forEach { backup ->
+                                    SheetRow(backup.file.name, Icons.Outlined.Backup, chevron = !syncing, onClick = {
+                                        if (syncing) {
+                                            syncTargets = listOf(backup)
+                                            sheet = null
+                                            clearSelection()
+                                        } else {
+                                            sheetBackup = backup
+                                            sheet = "backup_options"
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                        "backup_options" -> sheetBackup?.let { backup ->
+                            if (sheetBackups.size == 1) Text(backup.file.name, color = muted, modifier = Modifier.padding(start = 17.dp, bottom = 8.dp))
+                            SheetGroup(surfaceColor) {
+                                com.mygallery.offline.ui.BackupOptionRows(
+                                    backup, ::showToast,
+                                    onRequest = { manageRequest = it; sheet = null },
+                                    onNew = { startNewBackup() },
+                                    onClose = { sheet = null; clearSelection() },
+                                )
                             }
                         }
                         "move" -> {
@@ -1662,6 +1733,7 @@ private fun GalleryApp() {
                             }
                         }
                     }
+                }
                 }
                 }
             }
@@ -1912,14 +1984,14 @@ private fun GalleryApp() {
             metaOverrides = com.mygallery.offline.data.MetaDateStore.load(context)
             doRefresh()
         })
-        ManageBackup(manageTargets, manageDirs, backupColors, ::showToast, onNew = { manageTargets = emptyList(); startNewBackup() },
+        ManageBackup(manageRequest, manageDirs, backupColors, ::showToast,
             current = { backup -> BackupAuto.input(backup, photos, repository.scanBin(), metaOverrides) },
             onRemoved = { backup, stop ->
                 if (stop) stopAfterSync = backup.file to manageDirs
                 syncQueue = listOf(backup)
                 syncTargets = listOf(backup)
             }) {
-            manageTargets = emptyList()
+            manageRequest = null
             clearSelection()
         }
         RestoreFlow(restoring, backupColors, ::showToast, onClose = { restoring = false }, showHidden = prefs.showHiddenFolders) { result ->

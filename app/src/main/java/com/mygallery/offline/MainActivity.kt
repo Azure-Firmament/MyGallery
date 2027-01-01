@@ -1741,7 +1741,7 @@ private fun GalleryApp() {
 
         if (batchItems.isNotEmpty()) {
             fun takenMillis(p: PhotoItem): Long = metaOverrides[p.path] ?: p.metaDateMillis.takeIf { it > 0L } ?: p.modifiedAtMillis
-            BatchDateDialog(takenMillis(batchItems.first()), batchItems.size, onCancel = { batchItems = emptyList() }, onApply = { date, time ->
+            BatchDateDialog(takenMillis(batchItems.first()), batchItems.first().metaDateMillis, batchItems.size, onCancel = { batchItems = emptyList() }, onApply = { date, time ->
                 val zone = ZoneId.systemDefault()
                 val changes = batchItems.associate { p ->
                     val old = Instant.ofEpochMilli(takenMillis(p)).atZone(zone).toLocalDateTime()
@@ -2042,35 +2042,15 @@ private fun MoveCopyScreen(
 @Composable
 private fun ShortcutDialog(draft: ShortcutDraft, onLabel: (String) -> Unit, onPickIcon: () -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    BlurredAlertDialog(
-        onDismissRequest = onCancel,
-        confirmButton = { TextButton(onClick = onAdd, enabled = draft.label.isNotBlank()) { Text("ADD") } },
-        dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
-        text = {
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(120.dp).clip(RoundedCornerShape(30.dp)).background(Color(0xFF1A1A1A)).clickable(onClick = onPickIcon)) {
-                    val icon = draft.icon
-                    if (icon != null) AsyncImage(
-                        model = remember(icon.id) {
-                            if (icon.isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(context, icon) else stillModel(context, icon)
-                        },
-                        contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                    )
-                    Box(Modifier.align(Alignment.BottomEnd).size(44.dp).background(Color(0xCC000000), RoundedCornerShape(topStart = 22.dp)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "Change Icon", tint = Color.White, modifier = Modifier.size(24.dp))
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-                androidx.compose.material3.TextField(
-                    value = draft.label, onValueChange = { if (it.length <= 25) onLabel(it) }, singleLine = true,
-                    label = { Text("Shortcut Label") },
-                    supportingText = { Text("${draft.label.length}/25", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End) },
-                    colors = androidx.compose.material3.TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-    )
+    com.mygallery.offline.ui.ShortcutSheet(draft.label, 25, onLabel, onPickIcon, onCancel, onAdd) {
+        val icon = draft.icon
+        if (icon != null) AsyncImage(
+            model = remember(icon.id) {
+                if (icon.isVideo) com.mygallery.offline.data.ThumbnailCache.fileFor(context, icon) else stillModel(context, icon)
+            },
+            contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
 
 private fun shortcutIconBitmap(context: android.content.Context, item: PhotoItem): android.graphics.Bitmap? = runCatching {
@@ -2220,112 +2200,27 @@ private fun ViewerMiniMap(item: PhotoItem, aspect: Float, visible: Boolean, zoom
     }
 }
 
-/** One row of scroll wheels. Date uses pickers 0..2 (day, month, year), time uses 3..5 (hour, minute, second). */
 @Composable
-private fun DateTimeWheels(initial: java.time.LocalDateTime, time: Boolean, pickers: Array<android.widget.NumberPicker?>) {
-    val pickerTextColor = MaterialTheme.colorScheme.onSurface.toArgb()
-    Row(Modifier.fillMaxWidth()) {
-        (if (time) listOf("HH", "MM", "SS") else listOf("DD", "MM", "YYYY")).forEach { Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp) }
-    }
-    androidx.compose.ui.viewinterop.AndroidView(
-        modifier = Modifier.fillMaxWidth(),
-        factory = { ctx ->
-            android.widget.LinearLayout(ctx).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER
-                fun picker(min: Int, max: Int, current: Int, twoDigits: Boolean) = android.widget.NumberPicker(ctx).apply {
-                    minValue = min; maxValue = max; value = current
-                    wrapSelectorWheel = twoDigits
-                    if (twoDigits) setFormatter { "%02d".format(it) }
-                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    if (android.os.Build.VERSION.SDK_INT >= 29) textColor = pickerTextColor
-                }
-                val wheels = if (time) {
-                    listOf(picker(0, 23, initial.hour, true), picker(0, 59, initial.minute, true), picker(0, 59, initial.second, true))
-                } else {
-                    val day = picker(1, 31, initial.dayOfMonth, true)
-                    val month = picker(1, 12, initial.monthValue, true)
-                    val year = picker(1970, 2100, initial.year, false)
-                    fun fitDay() { day.maxValue = java.time.YearMonth.of(year.value, month.value).lengthOfMonth() }
-                    fitDay()
-                    day.value = initial.dayOfMonth.coerceAtMost(day.maxValue)
-                    month.setOnValueChangedListener { _, _, _ -> fitDay() }
-                    year.setOnValueChangedListener { _, _, _ -> fitDay() }
-                    listOf(day, month, year)
-                }
-                wheels.forEachIndexed { i, wheel ->
-                    pickers[(if (time) 3 else 0) + i] = wheel
-                    addView(wheel, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                }
-            }
-        },
-    )
-}
-
-private fun pickedDate(pickers: Array<android.widget.NumberPicker?>, fallback: java.time.LocalDateTime): LocalDate {
-    val d = pickers[0]?.value ?: fallback.dayOfMonth
-    val m = pickers[1]?.value ?: fallback.monthValue
-    val y = pickers[2]?.value ?: fallback.year
-    return LocalDate.of(y, m, d.coerceAtMost(java.time.YearMonth.of(y, m).lengthOfMonth()))
-}
-
-private fun pickedTime(pickers: Array<android.widget.NumberPicker?>, fallback: java.time.LocalDateTime): java.time.LocalTime =
-    java.time.LocalTime.of(pickers[3]?.value ?: fallback.hour, pickers[4]?.value ?: fallback.minute, pickers[5]?.value ?: fallback.second)
-
-@Composable
-private fun MetaDateDialog(initialMillis: Long, timeOnly: Boolean = false, onCancel: () -> Unit, onSet: (Long) -> Unit) {
+private fun MetaDateDialog(initialMillis: Long, exifMillis: Long, timeOnly: Boolean = false, onCancel: () -> Unit, onSet: (Long) -> Unit) {
     val zone = ZoneId.systemDefault()
-    val initial = Instant.ofEpochMilli(initialMillis).atZone(zone).toLocalDateTime()
-    val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(6) }
-    BlurredAlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text(if (timeOnly) "Set Time" else "Set Date") },
-        text = { Column(Modifier.fillMaxWidth()) { DateTimeWheels(initial, timeOnly, pickers) } },
-        confirmButton = {
-            TextButton(onClick = {
-                val value = if (timeOnly) initial.toLocalDate().atTime(pickedTime(pickers, initial))
-                else pickedDate(pickers, initial).atTime(initial.toLocalTime())
-                onSet(value.atZone(zone).toInstant().toEpochMilli())
-            }) { Text("SET") }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
-    )
+    fun local(millis: Long) = Instant.ofEpochMilli(millis).atZone(zone).toLocalDateTime()
+    com.mygallery.offline.ui.DateTimeSheet(
+        initial = local(initialMillis), original = exifMillis.takeIf { it > 0L }?.let { local(it) },
+        startOnTime = timeOnly, items = 1, requireChange = false, onCancel = onCancel,
+    ) { value, _, _ -> onSet(value.atZone(zone).toInstant().toEpochMilli()) }
 }
 
-/** Edits many items at once. Only the ticked part changes; each item keeps its own value for the other. */
+/** Edits many items at once. Only the changed part applies; each item keeps its own value for the other. */
 @Composable
-private fun BatchDateDialog(initialMillis: Long, count: Int, onCancel: () -> Unit, onApply: (LocalDate?, java.time.LocalTime?) -> Unit) {
-    val initial = Instant.ofEpochMilli(initialMillis).atZone(ZoneId.systemDefault()).toLocalDateTime()
-    val pickers = remember { arrayOfNulls<android.widget.NumberPicker>(6) }
-    var changeDate by remember { mutableStateOf(true) }
-    var changeTime by remember { mutableStateOf(false) }
-    BlurredAlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text("Edit $count Item${if (count == 1) "" else "s"}") },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().clickable { changeDate = !changeDate }, verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(checked = changeDate, onCheckedChange = { changeDate = it })
-                    Text("Change Date")
-                }
-                if (changeDate) DateTimeWheels(initial, false, pickers)
-                Row(Modifier.fillMaxWidth().clickable { changeTime = !changeTime }, verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(checked = changeTime, onCheckedChange = { changeTime = it })
-                    Text("Change Time")
-                }
-                if (changeTime) DateTimeWheels(initial, true, pickers)
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = changeDate || changeTime, onClick = {
-                onApply(
-                    if (changeDate) pickedDate(pickers, initial) else null,
-                    if (changeTime) pickedTime(pickers, initial) else null,
-                )
-            }) { Text("SET") }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text("CANCEL") } },
-    )
+private fun BatchDateDialog(initialMillis: Long, exifMillis: Long, count: Int, onCancel: () -> Unit, onApply: (LocalDate?, java.time.LocalTime?) -> Unit) {
+    val zone = ZoneId.systemDefault()
+    fun local(millis: Long) = Instant.ofEpochMilli(millis).atZone(zone).toLocalDateTime()
+    com.mygallery.offline.ui.DateTimeSheet(
+        initial = local(initialMillis),
+        // one stored date can't stand for many items
+        original = exifMillis.takeIf { it > 0L && count == 1 }?.let { local(it) },
+        startOnTime = false, items = count, requireChange = true, onCancel = onCancel,
+    ) { value, date, time -> onApply(if (date) value.toLocalDate() else null, if (time) value.toLocalTime() else null) }
 }
 
 @Composable
@@ -3790,8 +3685,8 @@ private fun ViewerScreen(
         val viewportHeight = maxHeight
         val viewportWidthPx = with(LocalDensity.current) { viewportWidth.toPx() }
         val viewportHeightPx = with(LocalDensity.current) { viewportHeight.toPx() }
-        if (showDateDialog) MetaDateDialog(item.dateTakenMillis, onCancel = { showDateDialog = false }, onSet = { millis -> showDateDialog = false; onSetMetaDate(item, millis) })
-        if (showTimeDialog) MetaDateDialog(item.dateTakenMillis, timeOnly = true, onCancel = { showTimeDialog = false }, onSet = { millis -> showTimeDialog = false; onSetMetaDate(item, millis) })
+        if (showDateDialog) MetaDateDialog(item.dateTakenMillis, item.metaDateMillis, onCancel = { showDateDialog = false }, onSet = { millis -> showDateDialog = false; onSetMetaDate(item, millis) })
+        if (showTimeDialog) MetaDateDialog(item.dateTakenMillis, item.metaDateMillis, timeOnly = true, onCancel = { showTimeDialog = false }, onSet = { millis -> showTimeDialog = false; onSetMetaDate(item, millis) })
         val imageAspect = if (displayW > 0 && displayH > 0) displayW.toFloat() / displayH.toFloat() else viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
         val viewportAspect = viewportWidthPx / viewportHeightPx.coerceAtLeast(1f)
         val fittedWidthPx = if (imageAspect >= viewportAspect) viewportWidthPx else viewportHeightPx * imageAspect

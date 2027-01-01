@@ -80,7 +80,7 @@ fun ManageBackup(
                 onClose()
             }
         }
-        BlurredAlertDialog(
+        WarningDialog(
             onDismissRequest = onClose,
             title = { Text(if (removing) "Remove from Back-Up?" else "Stop Back-Up?") },
             text = {
@@ -90,19 +90,19 @@ fun ManageBackup(
                 )
             },
             confirmButton = {
-                Row {
-                    if (removing) TextButton(onClick = { take(false) }) { Text("Remove") }
+                DialogButtons {
+                    if (removing) DialogButton("Remove", onClick = { take(false) })
                     else {
-                        TextButton(onClick = {
+                        DialogButton("Continue", onClick = {
                             runCatching { BackupEdit.stop(context, backup.file, albumDirs) }
                                 .onSuccess { toast("Back-up stopped. The file was kept") }.onFailure { toast(it.message ?: "Couldn't stop") }
                             onClose()
-                        }) { Text("Continue") }
-                        TextButton(onClick = { take(true) }) { Text("Remove & Stop") }
+                        })
+                        DialogButton("Remove & Stop", onClick = { take(true) })
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+            dismissButton = { DialogButton("Cancel", cancel = true, onClick = onClose) },
         )
     } else if (backup == null) BlurredAlertDialog(
         onDismissRequest = onClose,
@@ -148,17 +148,17 @@ fun ManageBackup(
                 if (left > 0) asking = true else stop(albumDirs)
             }
         }
-        BlurredAlertDialog(
+        WarningDialog(
             onDismissRequest = onClose,
             title = { Text("Stop Back-Up?") },
             text = { Text("${backup.file.name} stays where it is, but will no longer be synced.") },
             confirmButton = {
-                Row {
-                    if (several) TextButton(onClick = { stopAlbum() }) { Text("This Album") }
-                    TextButton(onClick = { if (!several && multi) stopAlbum() else stop(null) }) { Text(if (several) "Whole Back-Up" else "Stop") }
+                DialogButtons {
+                    if (several) DialogButton("This Album", onClick = { stopAlbum() })
+                    DialogButton(if (several) "Whole Back-Up" else "Stop", onClick = { if (!several && multi) stopAlbum() else stop(null) })
                 }
             },
-            dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+            dismissButton = { DialogButton("Cancel", cancel = true, onClick = onClose) },
         )
     }
     progress?.let { BackupProgress(it.first, it.second, colors, "Saving") { job?.cancel() } }

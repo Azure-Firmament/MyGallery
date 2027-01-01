@@ -103,17 +103,17 @@ fun SyncFlow(
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
-    if (backup != null && missing && !locating) BlurredAlertDialog(
+    if (backup != null && missing && !locating) WarningDialog(
         onDismissRequest = onClose,
         title = { Text("Back-Up File Not Found") },
         text = { Text("${backup.file.name} has been moved or deleted. Recreating writes a new file from the originals still on this phone; copies of deleted originals are lost.") },
         confirmButton = {
-            Row {
-                TextButton(onClick = { locating = true }) { Text("Locate") }
-                TextButton(onClick = { missing = false; prepare(backup, true) }) { Text("Recreate") }
+            DialogButtons {
+                DialogButton("Locate", onClick = { locating = true })
+                DialogButton("Recreate", onClick = { missing = false; prepare(backup, true) })
             }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        dismissButton = { DialogButton("Cancel", cancel = true, onClick = onClose) },
     )
     SlideUp(visible = locating) {
         FolderPicker(
@@ -139,7 +139,7 @@ fun SyncFlow(
         plan = null
         step { commit(current, recoverLost ?: false, originals) }
     }
-    if (ready != null && ready.lost.isNotEmpty() && recoverLost == null) BlurredAlertDialog(
+    if (ready != null && ready.lost.isNotEmpty() && recoverLost == null) WarningDialog(
         onDismissRequest = onClose,
         title = { Text("Missing from Back-Up") },
         text = {
@@ -153,18 +153,18 @@ fun SyncFlow(
             )
         },
         confirmButton = {
-            Row {
+            DialogButtons {
                 if (ready.lost.any { it.source != null }) {
-                    TextButton(onClick = { answerLost(true) }) { Text("Recover") }
-                    TextButton(onClick = { answerLost(false) }) { Text("Leave Out") }
+                    DialogButton("Recover", onClick = { answerLost(true) })
+                    DialogButton("Leave Out", onClick = { answerLost(false) })
                 } else {
-                    TextButton(onClick = { answerLost(false) }) { Text("OK") }
+                    DialogButton("OK", onClick = { answerLost(false) })
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        dismissButton = { DialogButton("Cancel", cancel = true, onClick = onClose) },
     )
-    else if (ready != null && ready.deleted.isNotEmpty()) BlurredAlertDialog(
+    else if (ready != null && ready.deleted.isNotEmpty()) WarningDialog(
         onDismissRequest = onClose,
         title = { Text("Recover Deleted Originals?") },
         text = {
@@ -172,12 +172,12 @@ fun SyncFlow(
             Text("$count ${if (count == 1) "original has" else "originals have"} been deleted. The back-up still has ${if (count == 1) "it" else "them"}.")
         },
         confirmButton = {
-            Row {
-                TextButton(onClick = { answerDeleted(true) }) { Text("Recover") }
-                TextButton(onClick = { answerDeleted(false) }) { Text("Don't Recover") }
+            DialogButtons {
+                DialogButton("Recover", onClick = { answerDeleted(true) })
+                DialogButton("Don't Recover", onClick = { answerDeleted(false) })
             }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        dismissButton = { DialogButton("Cancel", cancel = true, onClick = onClose) },
     )
     progress?.let { BackupProgress(it.first, it.second, colors, "Syncing") { job?.cancel() } }
 }

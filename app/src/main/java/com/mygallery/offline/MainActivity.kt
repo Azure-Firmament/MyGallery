@@ -5,6 +5,11 @@
 
 package com.mygallery.offline
 
+import com.mygallery.offline.ui.DialogButton
+import com.mygallery.offline.ui.WarningDialog
+import com.mygallery.offline.ui.glassBackdrop
+import com.mygallery.offline.ui.glassSource
+import com.mygallery.offline.ui.rememberGlassSource
 import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CalendarToday
@@ -34,6 +39,7 @@ import com.mygallery.offline.ui.SheetHandle
 import com.mygallery.offline.ui.SheetInfo
 import com.mygallery.offline.ui.SheetRow
 import com.mygallery.offline.ui.SheetShape
+import com.mygallery.offline.ui.fadeTop
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Search
@@ -1043,8 +1049,9 @@ private fun GalleryApp() {
     // after More, the preview stays until the menu and anything it opened are gone
     LaunchedEffect(sheet, dialog, peek.keep) { if (peek.keep && sheet == null && dialog == null) peek.close() }
 
+    val glass = rememberGlassSource()
     MaterialTheme(colorScheme = scheme) {
-        Box(Modifier.fillMaxSize().dialogBlur().dragAndDropTarget(
+        Box(Modifier.fillMaxSize().glassSource(glass, sheet != null).dialogBlur().dragAndDropTarget(
             shouldStartDragAndDrop = { event ->
                 val drag = event.toAndroidDragEvent()
                 val types = drag.clipDescription
@@ -1468,13 +1475,18 @@ private fun GalleryApp() {
             val sheetScroll = rememberScrollState()
             val sheetMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp
             ModalBottomSheet(
-                onDismissRequest = { sheet = null }, containerColor = surfaceColor, contentColor = textColor,
-                sheetState = sheetState, shape = SheetShape, dragHandle = { SheetHandle(accent) },
+                onDismissRequest = { sheet = null }, containerColor = Color.Transparent, contentColor = textColor,
+                sheetState = sheetState, shape = SheetShape, dragHandle = null,
+                contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             ) {
                 // a new menu starts at its top
                 LaunchedEffect(sheet) { sheetScroll.scrollTo(0) }
-                Box(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().heightIn(max = sheetMax).verticalScroll(sheetScroll).padding(horizontal = 17.dp).padding(bottom = 7.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().clip(SheetShape).glassBackdrop(glass, surfaceColor).navigationBarsPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                SheetHandle(accent)
+                Column(Modifier.fillMaxWidth().heightIn(max = sheetMax).fadeTop(sheetScroll).verticalScroll(sheetScroll).padding(horizontal = 17.dp).padding(bottom = 7.dp)) {
                     SheetGroup(surfaceColor) {
                         SheetRow("Close", Icons.Outlined.Close, onClick = { scope.launch { sheetState.hide() }.invokeOnCompletion { sheet = null } })
                     }
@@ -1649,10 +1661,6 @@ private fun GalleryApp() {
                         }
                     }
                 }
-                if (sheetScroll.value > 0) Box(
-                    Modifier.fillMaxWidth().height(20.dp)
-                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(surfaceColor, surfaceColor.copy(alpha = 0f)))),
-                )
                 }
             }
         }
@@ -1774,11 +1782,11 @@ private fun GalleryApp() {
                     onRestore = { dialog = null; restoring = true },
                     onCancel = { dialog = null },
                 )
-                "delete_albums" -> BlurredAlertDialog(
+                "delete_albums" -> WarningDialog(
                     onDismissRequest = { dialog = null },
                     title = { Text("Delete ${selectedAlbums.size} Album${if (selectedAlbums.size == 1) "" else "s"}?") },
                     text = { Text("${selectedAlbumEntries.sumOf { it.photos.size }} photos move to the Bin and can be restored for 30 days.", color = muted) },
-                    confirmButton = { TextButton(onClick = {
+                    confirmButton = { DialogButton("Delete", color = Danger, onClick = {
                         dialog = null
                         scope.launch {
                             val items = selectedAlbumEntries.flatMap { it.photos }.distinctBy { it.id }
@@ -1790,8 +1798,8 @@ private fun GalleryApp() {
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (failure: Exception) { hiddenPhotoIds = hiddenPhotoIds - items.map { it.id }.toSet(); showToast(failure.message ?: "Delete failed") }
                         }
-                    }) { Text("Delete", color = Danger) } },
-                    dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
+                    }) },
+                    dismissButton = { DialogButton("Cancel", cancel = true, onClick = { dialog = null }) },
                 )
             }
         }
@@ -1842,21 +1850,21 @@ private fun GalleryApp() {
         backupProgress?.let { BackupProgress(it.first, it.second, backupColors) { backupJob?.cancel() } }
         backupRemoval?.let { (paths, then) ->
             val count = paths.size
-            BlurredAlertDialog(
+            WarningDialog(
                 onDismissRequest = { backupRemoval = null },
                 title = { Text("Remove $count Item${if (count == 1) "" else "s"} from Back-Up?") },
                 text = { Text("The cop${if (count == 1) "y" else "ies"} in the back-up file will be deleted.", color = muted) },
-                confirmButton = { TextButton(onClick = { backupRemoval = null; applyBackupChange(paths, true); then() }) { Text("Remove") } },
-                dismissButton = { TextButton(onClick = { backupRemoval = null }) { Text("Cancel") } },
+                confirmButton = { DialogButton("Remove", onClick = { backupRemoval = null; applyBackupChange(paths, true); then() }) },
+                dismissButton = { DialogButton("Cancel", cancel = true, onClick = { backupRemoval = null }) },
             )
         }
         confirmForever?.let { (count, proceed) ->
-            BlurredAlertDialog(
+            WarningDialog(
                 onDismissRequest = { confirmForever = null },
                 title = { Text("Delete $count Item${if (count == 1) "" else "s"} Permanently?") },
                 text = { Text("This can't be undone.", color = muted) },
-                confirmButton = { TextButton(onClick = { confirmForever = null; proceed() }) { Text("Delete") } },
-                dismissButton = { TextButton(onClick = { confirmForever = null }) { Text("Cancel") } },
+                confirmButton = { DialogButton("Delete", onClick = { confirmForever = null; proceed() }) },
+                dismissButton = { DialogButton("Cancel", cancel = true, onClick = { confirmForever = null }) },
             )
         }
         // Settings > Back-up issues: looked up whenever Settings is open

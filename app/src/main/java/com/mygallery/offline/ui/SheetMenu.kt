@@ -1,5 +1,12 @@
 package com.mygallery.offline.ui
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -57,7 +64,7 @@ fun SheetGroup(surface: Color, content: @Composable ColumnScope.() -> Unit) {
             }
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(card),
+            .background(card.copy(alpha = 0.68f)),
         content = content,
     )
 }
@@ -106,3 +113,18 @@ fun SheetInfo(label: String, value: String, muted: Color) {
         Text(value, modifier = Modifier.padding(start = 12.dp), color = muted, fontSize = 14.sp)
     }
 }
+
+/** Rows dissolve under the handle once scrolled, whatever is behind the sheet. */
+fun Modifier.fadeTop(scroll: ScrollState): Modifier =
+    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            if (scroll.value > 0) {
+                val fade = 20.dp.toPx()
+                drawRect(
+                    Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = fade),
+                    size = Size(size.width, fade),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+        }

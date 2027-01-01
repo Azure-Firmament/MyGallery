@@ -179,29 +179,29 @@ fun CleanupScreen(
         val warning = if (emptied == 0) "" else " $emptied set${if (emptied == 1) "" else "s"} will have no copy left."
         val paths = chosen.map { it.path }.toSet()
         val backedUp = remember(paths) { com.mygallery.offline.data.BackupSync.tracked(context, paths).first }
-        if (backedUp) BlurredAlertDialog(
+        if (backedUp) WarningDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Delete ${chosen.size}?") },
             text = { Text("Some of these are in a back-up. Originals go to the Bin for 30 days.$warning") },
             confirmButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = { confirm = false; onDelete(chosen) }) { Text("Delete Original") }
-                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths) { CleanupStore.selected.clear() } }) { Text("Remove from Back-Up") }
-                    TextButton(onClick = { confirm = false; onRemoveFromBackup(paths) { onDelete(chosen) } }) { Text("Both") }
-                    TextButton(onClick = { confirm = false }) { Text("Cancel") }
+                DialogButtons {
+                    DialogButton("Delete Original", onClick = { confirm = false; onDelete(chosen) })
+                    DialogButton("Remove from Back-Up", onClick = { confirm = false; onRemoveFromBackup(paths) { CleanupStore.selected.clear() } })
+                    DialogButton("Both", onClick = { confirm = false; onRemoveFromBackup(paths) { onDelete(chosen) } })
+                    DialogButton("Cancel", cancel = true, onClick = { confirm = false })
                 }
             },
-        ) else BlurredAlertDialog(
+        ) else WarningDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Move ${chosen.size} to Bin?") },
             text = { Text("They can be restored for 30 days.$warning") },
             confirmButton = {
-                TextButton(onClick = {
+                DialogButton("Move", onClick = {
                     confirm = false
                     onDelete(chosen)
-                }) { Text("Move") }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            dismissButton = { DialogButton("Cancel", cancel = true, onClick = { confirm = false }) },
         )
     }
 }
